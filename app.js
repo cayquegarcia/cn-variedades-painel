@@ -1065,23 +1065,181 @@
   }
 
   // ---------- PDV Actions ----------
-  function addToCart(codigo) {
+  function addToCart(codigo, qty = 1, { replace = false } = {}) {
     const prod = S.produtos.find((p) => p.codigo === codigo);
     if (!prod) return;
+    const qtd = Math.max(1, parseInt(qty, 10) || 1);
     const existing = S.pdvCart.find((x) => x.codigo === codigo);
-    if (existing) existing.qtd += 1;
-    else {
+    if (existing) {
+      existing.qtd = replace ? qtd : existing.qtd + qtd;
+    } else {
       S.pdvCart.push({
         codigo: prod.codigo,
         nome: prod.nome,
         preco: Number(prod.preco),
         preco_minimo: Number(prod.preco_minimo || prod.preco * 0.9),
         desc_max_pct: Number(prod.desc_max_pct ?? 10),
-        qtd: 1,
+        qtd,
         foto_url: prod.foto_url,
       });
     }
     render();
+  }
+
+  function openAddQtyModal(codigo, { editMode = false } = {}) {
+    const prod = S.produtos.find((p) => p.codigo === codigo);
+    if (!prod) return;
+    const existing = S.pdvCart.find((x) => x.codigo === codigo);
+    const empPdv = getEmpresaPdv();
+    const isAtacado = !isFariasEmpresa(empPdv);
+    const initialQty = editMode && existing ? existing.qtd : isAtacado ? 6 : 1;
+    const preco = Number(prod.preco || 0);
+    const estoque = Number(prod.estoque || 0);
+
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">${editMode ? 'Alterar quantidade no pedido' : 'Informar quantidade · Atacado'}</div>
+          <div class="csub">Digite a quantidade ou toque nos atalhos de lote e pressione Enter</div>
+        </div>
+        <button class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:#FAF7F6;border:1px solid var(--bd);border-radius:12px;margin-bottom:13px">
+        <img src="${esc(prod.foto_url)}" alt="" class="thumblg" />
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="bdg b-n">Cód. ${esc(prod.codigo)}</span>
+            <span class="bdg b-o">${esc(prod.categoria_nome)}</span>
+            <span class="bdg ${estoque === 0 ? 'b-r' : 'b-g'}">Estoque: ${fmtInt(estoque)}</span>
+          </div>
+          <div style="font-weight:700;font-size:13.5px;margin-top:4px">${esc(prod.nome)}</div>
+          <div style="font-family:var(--disp);font-weight:800;font-size:16px;color:var(--red);margin-top:2px">
+            ${fmtMoney(preco)} <span style="font-size:11px;font-weight:600;color:var(--mut)">por ${esc(prod.unidade || 'UN')}${Number(prod.qtd_embalagem) > 1 ? ' (' + prod.qtd_embalagem + ' pçs)' : ''}</span>
+          </div>
+          ${existing && !editMode ? `<div class="csub" style="margin-top:2px;color:var(--burg)">Já tem <strong>${fmtInt(existing.qtd)}</strong> no carrinho (vamos somar a nova quantidade).</div>` : ''}
+        </div>
+      </div>
+
+      <form id="frmAddQty" style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <div class="klbl" style="margin-bottom:6px">Quantidade desejada</div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button type="button" class="btn bs" id="aqMinus" style="width:44px;height:44px;font-size:18px;font-weight:800">−</button>
+            <input
+              class="inp"
+              id="aqInput"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              step="1"
+              required
+              value="${initialQty}"
+              style="text-align:center;font-family:var(--disp);font-size:22px;font-weight:800;height:44px"
+            />
+            <button type="button" class="btn bs" id="aqPlus" style="width:44px;height:44px;font-size:18px;font-weight:800">+</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="klbl" style="margin-bottom:6px">Atalhos rápidos de atacado (define a quantidade)</div>
+          <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px">
+            ${[1, 6, 12, 24, 50, 100]
+              .map(
+                (n) =>
+                  `<button type="button" class="pbtn" data-aq-set="${n}" style="padding:8px 4px;font-size:12px">${n}${n === 12 ? ' (1dz)' : ''}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div>
+          <div class="klbl" style="margin-bottom:6px">Somar ao valor digitado</div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+            ${[1, 6, 12, 24]
+              .map(
+                (n) =>
+                  `<button type="button" class="btn bs bsm" data-aq-add="${n}">+${n}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div id="aqSummary" style="background:#FBF6F2;border:1px solid rgba(92,36,48,.18);border-radius:11px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div>
+            <div class="klbl">Subtotal deste item</div>
+            <div id="aqWarn" class="csub" style="color:var(--a);display:none">Quantidade acima do estoque cadastrado (${fmtInt(estoque)}). Você ainda pode confirmar.</div>
+          </div>
+          <div id="aqSubVal" style="font-family:var(--disp);font-size:20px;font-weight:800;color:var(--red)">${fmtMoney(preco * initialQty)}</div>
+        </div>
+
+        <div class="fbar" style="justify-content:space-between;margin-top:2px">
+          <div>
+            ${editMode && existing ? '<button type="button" class="btn bg" id="aqRemove">Remover item</button>' : ''}
+          </div>
+          <div class="fbar">
+            <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+            <button type="submit" class="btn bp" id="aqConfirm" style="padding:9px 18px">
+              ${editMode ? 'Atualizar quantidade' : 'Adicionar ao pedido'}
+            </button>
+          </div>
+        </div>
+      </form>
+    `);
+
+    const inp = $('#aqInput');
+    const subEl = $('#aqSubVal');
+    const warnEl = $('#aqWarn');
+
+    function syncPreview() {
+      const q = Math.max(1, parseInt(inp.value, 10) || 1);
+      subEl.textContent = fmtMoney(preco * q);
+      if (warnEl) warnEl.style.display = q > estoque ? 'block' : 'none';
+    }
+
+    inp.addEventListener('input', syncPreview);
+    $('#aqMinus')?.addEventListener('click', () => {
+      inp.value = Math.max(1, (parseInt(inp.value, 10) || 1) - 1);
+      syncPreview();
+    });
+    $('#aqPlus')?.addEventListener('click', () => {
+      inp.value = (parseInt(inp.value, 10) || 0) + 1;
+      syncPreview();
+    });
+    document.querySelectorAll('[data-aq-set]').forEach((b) => {
+      b.addEventListener('click', () => {
+        inp.value = b.dataset.aqSet;
+        syncPreview();
+        inp.focus();
+      });
+    });
+    document.querySelectorAll('[data-aq-add]').forEach((b) => {
+      b.addEventListener('click', () => {
+        inp.value = (parseInt(inp.value, 10) || 0) + parseInt(b.dataset.aqAdd, 10);
+        syncPreview();
+        inp.focus();
+      });
+    });
+    $('#aqRemove')?.addEventListener('click', () => {
+      S.pdvCart = S.pdvCart.filter((x) => x.codigo !== codigo);
+      closeModal();
+      toast(`"${prod.nome}" removido do pedido.`);
+      render();
+    });
+
+    $('#frmAddQty')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = Math.max(1, parseInt(inp.value, 10) || 1);
+      addToCart(codigo, q, { replace: editMode });
+      closeModal();
+      toast(editMode ? `Quantidade atualizada para ${q}x ${prod.nome}` : `+${q}x ${prod.nome} adicionados ao pedido!`);
+    });
+
+    syncPreview();
+    setTimeout(() => {
+      inp.focus();
+      inp.select();
+    }, 30);
   }
 
   function changeCartQty(codigo, delta) {
@@ -1355,11 +1513,11 @@
           <div class="chead">
             <div>
               <div class="ctitle">1. Escolha os produtos (${fmtInt(S.produtos.length)} no banco)</div>
-              <div class="csub">Toque em qualquer item para adicionar ao pedido</div>
+              <div class="csub">${isFarias ? 'Toque para adicionar 1 un. (clique na qtd do carrinho para alterar)' : 'Modo Atacado: toque no produto ou aperte Enter na busca para informar a quantidade'}</div>
             </div>
           </div>
           <div class="fbar" style="margin-bottom:9px">
-            <input class="inp" id="pdvSearch" placeholder="Buscar por nome ou código (ex: panela, 1808, manta)..." value="${esc(S.pdvQuery)}" />
+            <input class="inp" id="pdvSearch" placeholder="Buscar por nome ou código (ex: panela, 1808, manta) e aperte Enter..." value="${esc(S.pdvQuery)}" />
           </div>
           <div class="chips" style="margin-bottom:10px">
             <button class="chip ${S.pdvCat === 'TODOS' ? 'on' : ''}" data-pdv-cat="TODOS">Todos</button>
@@ -1438,7 +1596,7 @@
                     </div>
                     <div class="qty">
                       <button type="button" data-qty-dec="${esc(it.codigo)}">−</button>
-                      <strong style="min-width:18px;text-align:center">${it.qtd}</strong>
+                      <button type="button" data-qty-edit="${esc(it.codigo)}" title="Clique para digitar quantidade" style="min-width:32px;padding:0 6px;width:auto;font-weight:800;color:var(--burg)">${it.qtd}</button>
                       <button type="button" data-qty-inc="${esc(it.codigo)}">+</button>
                     </div>
                   </div>`
@@ -2331,6 +2489,21 @@
       S.pdvQuery = e.target.value;
       render({ id: 'pdvSearch', pos: e.target.selectionStart });
     });
+    $('#pdvSearch')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const q = S.pdvQuery.trim().toLowerCase();
+      if (!q) return;
+      e.preventDefault();
+      const exact = S.produtos.find((p) => p.codigo.toLowerCase() === q);
+      const first =
+        exact ||
+        S.produtos.find(
+          (p) =>
+            (S.pdvCat === 'TODOS' || p.categoria_nome === S.pdvCat) &&
+            (p.nome.toLowerCase().includes(q) || p.codigo.toLowerCase().includes(q))
+        );
+      if (first) openAddQtyModal(first.codigo);
+    });
     document.querySelectorAll('[data-pdv-cat]').forEach((b) => {
       b.addEventListener('click', () => {
         S.pdvCat = b.dataset.pdvCat;
@@ -2338,7 +2511,13 @@
       });
     });
     document.querySelectorAll('[data-add-cart]').forEach((el) => {
-      el.addEventListener('click', () => addToCart(el.dataset.addCart));
+      el.addEventListener('click', () => {
+        if (isFariasEmpresa(getEmpresaPdv())) addToCart(el.dataset.addCart, 1);
+        else openAddQtyModal(el.dataset.addCart);
+      });
+    });
+    document.querySelectorAll('[data-qty-edit]').forEach((b) => {
+      b.addEventListener('click', () => openAddQtyModal(b.dataset.qtyEdit, { editMode: true }));
     });
     document.querySelectorAll('[data-qty-inc]').forEach((b) => {
       b.addEventListener('click', () => changeCartQty(b.dataset.qtyInc, 1));
