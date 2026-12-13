@@ -47,6 +47,8 @@
     pdvCat: 'TODOS',
     pdvEmpresaId: '',
     pdvClientId: '',
+    pdvCliQuery: '',
+    pdvCliOpen: false,
     pdvCart: [], // { codigo, nome, preco, preco_minimo, qtd, foto_url }
     pdvForma: 'A prazo',
     pdvPrazoMode: '30', // '30' | '45' | '60' | 'custom'
@@ -1472,7 +1474,7 @@
       </div>`;
   }
 
-  function renderPdv() {
+  function renderPdvProductsHtml() {
     const q = S.pdvQuery.trim().toLowerCase();
     const filtered = S.produtos
       .filter((p) => {
@@ -1486,6 +1488,57 @@
       })
       .slice(0, 60);
 
+    return filtered.length
+      ? filtered
+          .map(
+            (p) => `
+          <div class="mcard" data-add-cart="${esc(p.codigo)}">
+            <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
+            <div style="font-size:9.5px;color:var(--mut);font-weight:700">Cód. ${esc(p.codigo)} · Est. ${fmtInt(p.estoque)}</div>
+            <div style="font-size:11px;font-weight:600;line-height:1.25;min-height:28px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.nome)}</div>
+            <div style="font-family:var(--disp);font-weight:800;font-size:13.5px;color:var(--red)">${fmtMoney(p.preco)}</div>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado para essa busca.</div>';
+  }
+
+  function renderPdvCliResultsHtml() {
+    const q = S.pdvCliQuery.trim().toLowerCase();
+    const qDigits = onlyDigits(q);
+    const list = S.clientes
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          c.nome.toLowerCase().includes(q) ||
+          (c.razao_social || '').toLowerCase().includes(q) ||
+          (c.cpf_cnpj || '').toLowerCase().includes(q) ||
+          (qDigits && onlyDigits(c.cpf_cnpj || '').includes(qDigits)) ||
+          (c.cidade || '').toLowerCase().includes(q) ||
+          (c.whatsapp || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 25);
+
+    if (!list.length) {
+      return '<div class="csub" style="padding:10px;text-align:center">Nenhum cliente encontrado. Toque em <strong>+ Novo cliente</strong>.</div>';
+    }
+    return list
+      .map((c) => {
+        const sem = getSemaforo(c);
+        return `
+          <button type="button" class="cli-picker-item ${c.id === S.pdvClientId ? 'on' : ''}" data-pick-pdv-cli="${c.id}">
+            <div style="min-width:0;flex:1">
+              <div style="font-weight:700;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.nome)}</div>
+              <div class="csub">${c.cpf_cnpj ? esc(c.cpf_cnpj) + ' · ' : ''}${esc(c.cidade || 'GV')}${c.prazo_padrao_dias > 0 ? ' · ' + c.prazo_padrao_dias + 'd' : ''}</div>
+            </div>
+            <span class="bdg ${sem.bdg}">${esc(sem.label)}</span>
+          </button>`;
+      })
+      .join('');
+  }
+
+  function renderPdv() {
     const empPdv = getEmpresaPdv();
     const isFarias = isFariasEmpresa(empPdv);
     const formasPdv = isFarias ? FORMAS_PAG_FARIAS : FORMAS_PAG_CN;
@@ -1517,7 +1570,7 @@
             </div>
           </div>
           <div class="fbar" style="margin-bottom:9px">
-            <input class="inp" id="pdvSearch" placeholder="Buscar por nome ou código (ex: panela, 1808, manta) e aperte Enter..." value="${esc(S.pdvQuery)}" />
+            <input class="inp" id="pdvSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar por nome ou código (ex: panela, 1808, manta)..." value="${esc(S.pdvQuery)}" />
           </div>
           <div class="chips" style="margin-bottom:10px">
             <button class="chip ${S.pdvCat === 'TODOS' ? 'on' : ''}" data-pdv-cat="TODOS">Todos</button>
@@ -1528,22 +1581,8 @@
               )
               .join('')}
           </div>
-          <div class="pdvlist">
-            ${
-              filtered.length
-                ? filtered
-                    .map(
-                      (p) => `
-                  <div class="mcard" data-add-cart="${esc(p.codigo)}">
-                    <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
-                    <div style="font-size:9.5px;color:var(--mut);font-weight:700">Cód. ${esc(p.codigo)} · Est. ${fmtInt(p.estoque)}</div>
-                    <div style="font-size:11px;font-weight:600;line-height:1.25;min-height:28px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.nome)}</div>
-                    <div style="font-family:var(--disp);font-weight:800;font-size:13.5px;color:var(--red)">${fmtMoney(p.preco)}</div>
-                  </div>`
-                    )
-                    .join('')
-                : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado para essa busca.</div>'
-            }
+          <div class="pdvlist" id="pdvListWrap">
+            ${renderPdvProductsHtml()}
           </div>
         </div>
 
@@ -1569,17 +1608,32 @@
             <button class="btn bg bsm" id="btnPdvNovoCli">+ Novo cliente</button>
           </div>
 
-          <select class="sel" id="pdvClientSel" style="width:100%">
-            ${S.clientes
-              .map(
-                (c) =>
-                  `<option value="${c.id}" ${c.id === S.pdvClientId ? 'selected' : ''}>${esc(c.nome)}${c.cidade ? ' · ' + esc(c.cidade) : ''}</option>`
-              )
-              .join('')}
-          </select>
+          <div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input
+                class="inp"
+                id="pdvCliSearch"
+                type="search"
+                autocomplete="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="Procurar cliente por nome, CPF ou cidade..."
+                value="${esc(S.pdvCliQuery)}"
+              />
+              <button type="button" class="btn bs bsm" id="btnTogglePdvCli" style="height:38px">
+                ${S.pdvCliOpen ? 'Fechar' : 'Lista'}
+              </button>
+            </div>
+            <div id="pdvCliResults" class="cli-picker-list" style="display:${S.pdvCliOpen || S.pdvCliQuery.trim() ? 'flex' : 'none'}">
+              ${renderPdvCliResultsHtml()}
+            </div>
+          </div>
 
           <div class="sem ${sem.cls}">
-            <div><strong>${esc(sem.label)}</strong> · ${esc(sem.desc)}</div>
+            <div>
+              <div style="font-weight:700">${esc(cli ? cli.nome : 'Consumidor Final')} · ${esc(sem.label)}</div>
+              <div style="font-size:10.5px;opacity:.9">${esc(sem.desc)}</div>
+            </div>
           </div>
 
           <div style="border-top:1px solid var(--bd);padding-top:9px">
@@ -1856,6 +1910,54 @@
       </div>`;
   }
 
+  function renderClientesListHtml() {
+    const q = S.cliQuery.trim().toLowerCase();
+    const qDigits = onlyDigits(q);
+    const list = S.clientes.filter((c) => {
+      if (!q) return true;
+      return (
+        c.nome.toLowerCase().includes(q) ||
+        (c.razao_social || '').toLowerCase().includes(q) ||
+        (c.cpf_cnpj || '').toLowerCase().includes(q) ||
+        (qDigits && onlyDigits(c.cpf_cnpj || '').includes(qDigits)) ||
+        (c.cidade || '').toLowerCase().includes(q) ||
+        (c.whatsapp || '').toLowerCase().includes(q)
+      );
+    });
+
+    return list.length
+      ? list
+          .map((c) => {
+            const sem = getSemaforo(c);
+            const lim = Number(c.limite_credito || 0);
+            const usado = Number(c.valor_usado || 0);
+            const pct = lim > 0 ? Math.min(100, Math.round((usado / lim) * 100)) : 0;
+            const fillCol = pct >= 85 || c.valor_vencido > 0 ? 'var(--red)' : pct >= 60 ? 'var(--a)' : 'var(--g)';
+            return `
+              <div class="crow" data-open-cli="${c.id}">
+                <div style="flex:1;min-width:180px">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                    <strong>${esc(c.nome)}</strong>
+                    <span class="bdg ${sem.bdg}">${esc(sem.label)}</span>
+                    <span class="bdg b-n">Prazo ${c.prazo_padrao_dias || 0}d</span>
+                  </div>
+                  <div class="csub">${c.cpf_cnpj ? esc(c.cpf_cnpj) + ' · ' : ''}${esc(c.cidade || '')}${c.rota ? ' · ' + esc(c.rota) : ''}</div>
+                  ${
+                    lim > 0
+                      ? `<div class="track" style="max-width:260px"><div class="fill" style="width:${pct}%;background:${fillCol}"></div></div>`
+                      : ''
+                  }
+                </div>
+                <div style="text-align:right">
+                  <div style="font-weight:700">${fmtMoney(usado)} <span class="csub">/ ${fmtMoney(lim)}</span></div>
+                  <div class="csub">Abrir detalhes →</div>
+                </div>
+              </div>`;
+          })
+          .join('')
+      : '<div class="empty">Nenhum cliente encontrado.</div>';
+  }
+
   function renderClientes() {
     if (S.selectedClientId) {
       const cli = S.clientes.find((c) => c.id === S.selectedClientId);
@@ -1863,73 +1965,27 @@
       S.selectedClientId = null;
     }
 
-    const q = S.cliQuery.trim().toLowerCase();
-    const list = S.clientes.filter((c) => {
-      if (!q) return true;
-      return (
-        c.nome.toLowerCase().includes(q) ||
-        (c.cpf_cnpj || '').toLowerCase().includes(q) ||
-        (c.cidade || '').toLowerCase().includes(q) ||
-        (c.whatsapp || '').toLowerCase().includes(q)
-      );
-    });
-
     return `
       <div class="card">
         <div class="chead">
           <div>
             <div class="ctitle">Carteira de clientes (${S.clientes.length})</div>
-            <div class="csub">Clique em um cliente para abrir a área completa (compras, pagamentos por banco e notas em aberto)</div>
+            <div class="csub">Toque em um cliente para abrir a área completa (compras, pagamentos por banco e notas em aberto)</div>
           </div>
           <button class="btn bp" id="btnCliNovo">+ Novo cliente (CPF / CNPJ)</button>
         </div>
         <div class="fbar" style="margin-bottom:12px">
-          <input class="inp" id="cliSearch" placeholder="Buscar por nome, CPF/CNPJ, cidade ou WhatsApp..." value="${esc(S.cliQuery)}" />
+          <input class="inp" id="cliSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar por nome, CPF/CNPJ, cidade ou WhatsApp..." value="${esc(S.cliQuery)}" />
         </div>
-        <div>
-          ${
-            list.length
-              ? list
-                  .map((c) => {
-                    const sem = getSemaforo(c);
-                    const lim = Number(c.limite_credito || 0);
-                    const usado = Number(c.valor_usado || 0);
-                    const pct = lim > 0 ? Math.min(100, Math.round((usado / lim) * 100)) : 0;
-                    const fillCol = pct >= 85 || c.valor_vencido > 0 ? 'var(--red)' : pct >= 60 ? 'var(--a)' : 'var(--g)';
-                    return `
-                      <div class="crow" data-open-cli="${c.id}">
-                        <div style="flex:1;min-width:200px">
-                          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                            <strong>${esc(c.nome)}</strong>
-                            <span class="bdg ${sem.bdg}">${esc(sem.label)}</span>
-                            <span class="bdg b-n">Prazo ${c.prazo_padrao_dias || 0}d</span>
-                          </div>
-                          <div class="csub">${c.cpf_cnpj ? esc(c.cpf_cnpj) + ' · ' : ''}${esc(c.cidade || '')}${c.rota ? ' · ' + esc(c.rota) : ''}</div>
-                          ${
-                            lim > 0
-                              ? `<div class="track" style="max-width:260px"><div class="fill" style="width:${pct}%;background:${fillCol}"></div></div>`
-                              : ''
-                          }
-                        </div>
-                        <div style="text-align:right">
-                          <div style="font-weight:700">${fmtMoney(usado)} <span class="csub">/ ${fmtMoney(lim)}</span></div>
-                          <div class="csub">Abrir detalhes →</div>
-                        </div>
-                      </div>`;
-                  })
-                  .join('')
-              : '<div class="empty">Nenhum cliente encontrado.</div>'
-          }
+        <div id="cliListWrap">
+          ${renderClientesListHtml()}
         </div>
       </div>`;
   }
 
-  function renderProdutos() {
+  function getFilteredProdutos() {
     const q = S.prodQuery.trim().toLowerCase();
-    const aConferirCount = S.produtos.filter((p) => (p.conferir_obs || '').trim().length > 0).length;
-    const baixoCount = S.produtos.filter((p) => Number(p.estoque) <= Number(p.estoque_minimo || 5)).length;
-
-    const list = S.produtos.filter((p) => {
+    return S.produtos.filter((p) => {
       if (S.prodCat !== 'TODOS' && p.categoria_nome !== S.prodCat) return false;
       if (S.prodFilter === 'CONFERIR' && !(p.conferir_obs || '').trim()) return false;
       if (S.prodFilter === 'BAIXO' && Number(p.estoque) > Number(p.estoque_minimo || 5)) return false;
@@ -1941,19 +1997,65 @@
         p.categoria_nome.toLowerCase().includes(q)
       );
     });
+  }
+
+  function renderProdutosGridHtml(list) {
+    const cards = list.length
+      ? list
+          .slice(0, 120)
+          .map(
+            (p) => `
+          <div class="pcard" data-edit-prod="${p.id}">
+            <div class="pimg">
+              <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
+              <span class="ptag">${esc(p.codigo)}</span>
+              <span class="pst">
+                ${
+                  Number(p.estoque) === 0
+                    ? '<span class="bdg b-r">Zerado</span>'
+                    : p.conferir_obs
+                    ? '<span class="bdg b-a">Conferir</span>'
+                    : `<span class="bdg b-g">${fmtInt(p.estoque)}</span>`
+                }
+              </span>
+            </div>
+            <div class="pbody">
+              <div class="pcat">${esc(p.categoria_nome)}</div>
+              <div class="pname">${esc(p.nome)}</div>
+              <div class="pprice">${fmtMoney(p.preco)}</div>
+              <div class="csub">Mín. ${fmtMoney(p.preco_minimo || p.preco * 0.9)} · ${p.qtd_embalagem} ${esc(p.unidade || 'UN')}</div>
+            </div>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado nesse filtro.</div>';
+
+    return `
+      <div class="pgrid">${cards}</div>
+      ${
+        list.length > 120
+          ? `<p class="csub" style="margin-top:10px;text-align:center">Mostrando os primeiros 120 de ${list.length} itens. Use a busca ou escolha uma categoria para refinar.</p>`
+          : ''
+      }`;
+  }
+
+  function renderProdutos() {
+    const aConferirCount = S.produtos.filter((p) => (p.conferir_obs || '').trim().length > 0).length;
+    const baixoCount = S.produtos.filter((p) => Number(p.estoque) <= Number(p.estoque_minimo || 5)).length;
+    const list = getFilteredProdutos();
 
     return `
       <div class="card">
         <div class="chead">
           <div>
-            <div class="ctitle">Produtos e Estoque (${fmtInt(list.length)} exibidos de ${fmtInt(S.produtos.length)})</div>
+            <div class="ctitle" id="prodCountLbl">Produtos e Estoque (${fmtInt(list.length)} exibidos de ${fmtInt(S.produtos.length)})</div>
             <div class="csub">Fotos e preços reais importados do catálogo · Clique em qualquer item para editar</div>
           </div>
           <button class="btn bp" id="btnNovoProd">+ Novo produto</button>
         </div>
 
         <div class="fbar" style="margin-bottom:9px">
-          <input class="inp" id="prodSearch" placeholder="Buscar produto por nome ou código..." value="${esc(S.prodQuery)}" style="flex:1;min-width:200px" />
+          <input class="inp" id="prodSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar produto por nome ou código..." value="${esc(S.prodQuery)}" style="flex:1;min-width:200px" />
           <div class="subtabs">
             <button class="${S.prodFilter === 'TODOS' ? 'on' : ''}" data-prod-f="TODOS">Todos (${S.produtos.length})</button>
             <button class="${S.prodFilter === 'CONFERIR' ? 'on' : ''}" data-prod-f="CONFERIR">A conferir (${aConferirCount})</button>
@@ -1971,44 +2073,9 @@
             .join('')}
         </div>
 
-        <div class="pgrid">
-          ${
-            list.length
-              ? list
-                  .slice(0, 120)
-                  .map(
-                    (p) => `
-                  <div class="pcard" data-edit-prod="${p.id}">
-                    <div class="pimg">
-                      <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
-                      <span class="ptag">${esc(p.codigo)}</span>
-                      <span class="pst">
-                        ${
-                          Number(p.estoque) === 0
-                            ? '<span class="bdg b-r">Zerado</span>'
-                            : p.conferir_obs
-                            ? '<span class="bdg b-a">Conferir</span>'
-                            : `<span class="bdg b-g">${fmtInt(p.estoque)}</span>`
-                        }
-                      </span>
-                    </div>
-                    <div class="pbody">
-                      <div class="pcat">${esc(p.categoria_nome)}</div>
-                      <div class="pname">${esc(p.nome)}</div>
-                      <div class="pprice">${fmtMoney(p.preco)}</div>
-                      <div class="csub">Mín. ${fmtMoney(p.preco_minimo || p.preco * 0.9)} · ${p.qtd_embalagem} ${esc(p.unidade || 'UN')}</div>
-                    </div>
-                  </div>`
-                  )
-                  .join('')
-              : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado nesse filtro.</div>'
-          }
+        <div id="prodListWrap">
+          ${renderProdutosGridHtml(list)}
         </div>
-        ${
-          list.length > 120
-            ? `<p class="csub" style="margin-top:10px;text-align:center">Mostrando os primeiros 120 de ${list.length} itens. Use a busca ou escolha uma categoria para refinar.</p>`
-            : ''
-        }
       </div>`;
   }
 
@@ -2485,9 +2552,43 @@
         render();
       });
     });
+    const bindPdvProductCards = (root = document) => {
+      root.querySelectorAll('[data-add-cart]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (isFariasEmpresa(getEmpresaPdv())) addToCart(el.dataset.addCart, 1);
+          else openAddQtyModal(el.dataset.addCart);
+        });
+      });
+    };
+
+    const bindPdvCliItems = (root = document) => {
+      root.querySelectorAll('[data-pick-pdv-cli]').forEach((b) => {
+        b.addEventListener('click', () => {
+          S.pdvClientId = b.dataset.pickPdvCli;
+          S.pdvCliQuery = '';
+          S.pdvCliOpen = false;
+          S.pdvOverrideBy = '';
+          const cli = S.clientes.find((c) => c.id === S.pdvClientId);
+          if (cli && cli.prazo_padrao_dias > 0) {
+            if ([30, 45, 60].includes(Number(cli.prazo_padrao_dias))) {
+              S.pdvPrazoMode = String(cli.prazo_padrao_dias);
+            } else {
+              S.pdvPrazoMode = 'custom';
+              S.pdvPrazoCustom = Number(cli.prazo_padrao_dias);
+            }
+          }
+          render();
+        });
+      });
+    };
+
     $('#pdvSearch')?.addEventListener('input', (e) => {
       S.pdvQuery = e.target.value;
-      render({ id: 'pdvSearch', pos: e.target.selectionStart });
+      const wrap = $('#pdvListWrap');
+      if (wrap) {
+        wrap.innerHTML = renderPdvProductsHtml();
+        bindPdvProductCards(wrap);
+      }
     });
     $('#pdvSearch')?.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
@@ -2510,11 +2611,43 @@
         render();
       });
     });
-    document.querySelectorAll('[data-add-cart]').forEach((el) => {
-      el.addEventListener('click', () => {
-        if (isFariasEmpresa(getEmpresaPdv())) addToCart(el.dataset.addCart, 1);
-        else openAddQtyModal(el.dataset.addCart);
-      });
+    bindPdvProductCards(document);
+    bindPdvCliItems(document);
+    $('#pdvCliSearch')?.addEventListener('focus', () => {
+      const box = $('#pdvCliResults');
+      if (box && box.style.display === 'none') {
+        S.pdvCliOpen = true;
+        box.style.display = 'flex';
+        box.innerHTML = renderPdvCliResultsHtml();
+        bindPdvCliItems(box);
+        const btn = $('#btnTogglePdvCli');
+        if (btn) btn.textContent = 'Fechar';
+      }
+    });
+    $('#pdvCliSearch')?.addEventListener('input', (e) => {
+      S.pdvCliQuery = e.target.value;
+      S.pdvCliOpen = true;
+      const box = $('#pdvCliResults');
+      if (box) {
+        box.style.display = 'flex';
+        box.innerHTML = renderPdvCliResultsHtml();
+        bindPdvCliItems(box);
+      }
+      const btn = $('#btnTogglePdvCli');
+      if (btn) btn.textContent = 'Fechar';
+    });
+    $('#btnTogglePdvCli')?.addEventListener('click', () => {
+      S.pdvCliOpen = !S.pdvCliOpen;
+      const box = $('#pdvCliResults');
+      if (box) {
+        box.style.display = S.pdvCliOpen ? 'flex' : 'none';
+        if (S.pdvCliOpen) {
+          box.innerHTML = renderPdvCliResultsHtml();
+          bindPdvCliItems(box);
+        }
+      }
+      const btn = $('#btnTogglePdvCli');
+      if (btn) btn.textContent = S.pdvCliOpen ? 'Fechar' : 'Lista';
     });
     document.querySelectorAll('[data-qty-edit]').forEach((b) => {
       b.addEventListener('click', () => openAddQtyModal(b.dataset.qtyEdit, { editMode: true }));
@@ -2524,20 +2657,6 @@
     });
     document.querySelectorAll('[data-qty-dec]').forEach((b) => {
       b.addEventListener('click', () => changeCartQty(b.dataset.qtyDec, -1));
-    });
-    $('#pdvClientSel')?.addEventListener('change', (e) => {
-      S.pdvClientId = e.target.value;
-      S.pdvOverrideBy = '';
-      const cli = S.clientes.find((c) => c.id === S.pdvClientId);
-      if (cli && cli.prazo_padrao_dias > 0) {
-        if ([30, 45, 60].includes(Number(cli.prazo_padrao_dias))) {
-          S.pdvPrazoMode = String(cli.prazo_padrao_dias);
-        } else {
-          S.pdvPrazoMode = 'custom';
-          S.pdvPrazoCustom = Number(cli.prazo_padrao_dias);
-        }
-      }
-      render();
     });
     $('#btnPdvNovoCli')?.addEventListener('click', () =>
       openNewClientModal((c) => {
@@ -2577,10 +2696,24 @@
     });
     $('#btnFecharVenda')?.addEventListener('click', fecharVenda);
 
-    // Clients bindings
+    // Clients bindings (partial DOM update so mobile keyboard never closes)
+    const bindClientRows = (root = document) => {
+      root.querySelectorAll('[data-open-cli]').forEach((el) => {
+        el.addEventListener('click', () => {
+          S.selectedClientId = el.dataset.openCli;
+          S.cliSubTab = 'compras';
+          render();
+        });
+      });
+    };
+    bindClientRows(document);
     $('#cliSearch')?.addEventListener('input', (e) => {
       S.cliQuery = e.target.value;
-      render({ id: 'cliSearch', pos: e.target.selectionStart });
+      const wrap = $('#cliListWrap');
+      if (wrap) {
+        wrap.innerHTML = renderClientesListHtml();
+        bindClientRows(wrap);
+      }
     });
     $('#btnCliNovo')?.addEventListener('click', () =>
       openNewClientModal((c) => {
@@ -2588,13 +2721,6 @@
         render();
       })
     );
-    document.querySelectorAll('[data-open-cli]').forEach((el) => {
-      el.addEventListener('click', () => {
-        S.selectedClientId = el.dataset.openCli;
-        S.cliSubTab = 'compras';
-        render();
-      });
-    });
     $('#btnVoltarClientes')?.addEventListener('click', () => {
       S.selectedClientId = null;
       render();
@@ -2670,10 +2796,26 @@
       }
     });
 
-    // Products bindings
+    // Products bindings (partial DOM update so mobile keyboard never closes)
+    const bindProductCards = (root = document) => {
+      root.querySelectorAll('[data-edit-prod]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const p = S.produtos.find((x) => x.id === el.dataset.editProd);
+          if (p) openProductModal(p);
+        });
+      });
+    };
+    bindProductCards(document);
     $('#prodSearch')?.addEventListener('input', (e) => {
       S.prodQuery = e.target.value;
-      render({ id: 'prodSearch', pos: e.target.selectionStart });
+      const list = getFilteredProdutos();
+      const wrap = $('#prodListWrap');
+      if (wrap) {
+        wrap.innerHTML = renderProdutosGridHtml(list);
+        bindProductCards(wrap);
+      }
+      const lbl = $('#prodCountLbl');
+      if (lbl) lbl.textContent = `Produtos e Estoque (${fmtInt(list.length)} exibidos de ${fmtInt(S.produtos.length)})`;
     });
     document.querySelectorAll('[data-prod-cat]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -2688,12 +2830,6 @@
       });
     });
     $('#btnNovoProd')?.addEventListener('click', () => openProductModal(null));
-    document.querySelectorAll('[data-edit-prod]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const p = S.produtos.find((x) => x.id === el.dataset.editProd);
-        if (p) openProductModal(p);
-      });
-    });
 
     // Financeiro bindings
     document.querySelectorAll('[data-fin-sub]').forEach((b) => {

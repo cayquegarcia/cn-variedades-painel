@@ -431,11 +431,26 @@ a { color: inherit; }
   background: #FAF7F6; border: 1px dashed var(--bd2); border-radius: 12px;
 }
 
+.cli-picker-list {
+  display: flex; flex-direction: column; gap: 5px;
+  max-height: 210px; overflow-y: auto; margin-top: 6px;
+  padding: 5px; background: #FAF7F6; border: 1px solid var(--bd2); border-radius: 11px;
+}
+.cli-picker-item {
+  width: 100%; text-align: left; background: #fff; border: 1px solid var(--bd);
+  border-radius: 9px; padding: 9px 10px; display: flex; align-items: center;
+  justify-content: space-between; gap: 8px;
+}
+.cli-picker-item:hover, .cli-picker-item.on {
+  border-color: var(--red); background: #FFF8F9;
+}
+
 /* Native iOS Mobile Responsive Shell */
 @media (max-width: 860px) {
   .shell { display: block; padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
   .side { display: none; }
   .tbar { display: none; }
+  .inp, .sel { font-size: 16px; }
   .ios-top {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     position: sticky; top: 0; z-index: 30;
