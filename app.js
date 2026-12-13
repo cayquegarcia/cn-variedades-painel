@@ -7,17 +7,16 @@
   const LOGO_URL = 'https://cnvariedades.com/logopng.png';
 
   const BANCOS_CN = [
-    'Banco do Brasil · CN Matriz',
-    'Sicredi · CN Matriz',
-    'Sicoob · CN Distribuidora',
-    'Caixa Econômica · CN Atacado',
-    'Itaú · CN Matriz',
-    'Bradesco · CN Matriz',
-    'Nubank PJ · CN Variedades',
-    'Dinheiro em Caixa (Balcão)',
+    'Banco do Brasil · CN Variedades',
+    'Sicredi · CN Variedades',
+    'Itaú · CN Variedades',
+    'Stone · CN Variedades (Cartão / Pix)',
+    'Conta Farias (Varejo · Cartão / Pix)',
+    'Dinheiro em Caixa (CN / Farias)',
   ];
 
-  const FORMAS_PAG = ['A prazo', 'Pix', 'Maquininha', 'Link Cartão', 'Dinheiro'];
+  const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Link Cartão'];
+  const FORMAS_PAG_FARIAS = ['Cartão de Crédito', 'Pix', 'Cartão de Débito', 'Dinheiro', 'A prazo'];
   const PRAZOS_PADRAO = [30, 45, 60];
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -46,6 +45,7 @@
     // PDV state
     pdvQuery: '',
     pdvCat: 'TODOS',
+    pdvEmpresaId: '',
     pdvClientId: '',
     pdvCart: [], // { codigo, nome, preco, preco_minimo, qtd, foto_url }
     pdvForma: 'A prazo',
@@ -184,7 +184,19 @@
       const f = S.empresas.find((e) => e.id === S.empresaFilter);
       if (f) return f;
     }
-    return S.empresas[0] || { id: null, nome_fantasia: 'CN Matriz', razao_social: 'CN Variedades de Confecções Ltda', cnpj: '09.556.968/0001-73' };
+    return S.empresas[0] || { id: null, nome_fantasia: 'CN Variedades', razao_social: 'CN Variedades de Confecções Ltda', cnpj: '09.556.968/0001-73' };
+  }
+
+  function getEmpresaPdv() {
+    if (S.pdvEmpresaId) {
+      const f = S.empresas.find((e) => e.id === S.pdvEmpresaId);
+      if (f) return f;
+    }
+    return getEmpresaAtiva();
+  }
+
+  function isFariasEmpresa(emp) {
+    return String(emp?.nome_fantasia || '').toLowerCase().includes('farias');
   }
 
   function getSemaforo(cli) {
@@ -287,7 +299,7 @@
         rotRes,
         autRes,
       ] = await Promise.all([
-        sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).order('criado_em'),
+        sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
         sb.from('produtos').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000),
         sb.from('clientes').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000),
@@ -316,6 +328,10 @@
       }
       S.vendaItensByVenda = byVenda;
 
+      if (!S.pdvEmpresaId && S.empresas.length) {
+        const cnMain = S.empresas.find((e) => !isFariasEmpresa(e)) || S.empresas[0];
+        S.pdvEmpresaId = cnMain.id;
+      }
       if (!S.pdvClientId && S.clientes.length) {
         S.pdvClientId = S.clientes[0].id;
       }
@@ -389,7 +405,7 @@
           <div style="display:flex;align-items:center;gap:10px">
             <img src="${LOGO_URL}" alt="CN Variedades" crossorigin="anonymous" />
             <div>
-              <div style="font-weight:800;font-size:13px;color:#3A1620">${esc(emp.nome_fantasia)} · CN Variedades</div>
+              <div style="font-weight:800;font-size:13px;color:#3A1620">${esc(emp.nome_fantasia)}${isFariasEmpresa(emp) ? ' · Loja Varejo' : ' · Principal'}</div>
               <div style="font-size:9.5px;color:#555">${esc(emp.razao_social)}${emp.cnpj ? ' · CNPJ ' + esc(emp.cnpj) : ''}</div>
               <div style="font-size:9.5px;color:#555">Governador Valadares - MG · Catálogo: cnvariedades.com</div>
             </div>
@@ -1100,7 +1116,7 @@
     S.pdvBusy = true;
     render();
     try {
-      const emp = getEmpresaAtiva();
+      const emp = getEmpresaPdv();
       const { data, error } = await sb.rpc('fechar_venda_cn', {
         p_empresa_id: emp.id || null,
         p_cliente_ref_id: cli ? cli.id : null,
@@ -1312,6 +1328,9 @@
       })
       .slice(0, 60);
 
+    const empPdv = getEmpresaPdv();
+    const isFarias = isFariasEmpresa(empPdv);
+    const formasPdv = isFarias ? FORMAS_PAG_FARIAS : FORMAS_PAG_CN;
     const cli = S.clientes.find((c) => c.id === S.pdvClientId);
     const sem = getSemaforo(cli);
     const subtotal = S.pdvCart.reduce((s, it) => s + it.preco * it.qtd, 0);
@@ -1371,7 +1390,23 @@
         </div>
 
         <div class="cart">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <div>
+            <div class="klbl" style="margin-bottom:5px">Empresa da venda (CNPJ)</div>
+            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px">
+              ${S.empresas
+                .map((e) => {
+                  const active = e.id === empPdv.id;
+                  const farias = isFariasEmpresa(e);
+                  return `<button type="button" class="pbtn ${active ? 'on' : ''}" data-pdv-emp="${e.id}" style="padding:7px 6px;text-align:left">
+                    <div style="font-weight:700;font-size:11.5px">${esc(e.nome_fantasia)}</div>
+                    <div style="font-size:9.5px;opacity:.85">${farias ? 'Varejo · Crédito e Pix' : 'Principal · Prazo e Stone'}</div>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid var(--bd);padding-top:9px">
             <div class="ctitle">2. Cliente e Pagamento</div>
             <button class="btn bg bsm" id="btnPdvNovoCli">+ Novo cliente</button>
           </div>
@@ -1414,9 +1449,9 @@
           </div>
 
           <div style="border-top:1px solid var(--bd);padding-top:9px">
-            <div class="klbl" style="margin-bottom:5px">Forma de pagamento</div>
+            <div class="klbl" style="margin-bottom:5px">Forma de pagamento · ${isFarias ? 'Farias (Varejo)' : 'CN Variedades (Stone / Prazo)'}</div>
             <div class="pgridpay">
-              ${FORMAS_PAG.map(
+              ${formasPdv.map(
                 (f) =>
                   `<button type="button" class="pbtn ${S.pdvForma === f ? 'on' : ''}" data-pdv-forma="${esc(f)}">${esc(f)}</button>`
               ).join('')}
@@ -2277,6 +2312,21 @@
     });
 
     // PDV bindings
+    document.querySelectorAll('[data-pdv-emp]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.pdvEmpresaId = b.dataset.pdvEmp;
+        S.pdvOverrideBy = '';
+        const emp = getEmpresaPdv();
+        if (isFariasEmpresa(emp)) {
+          S.pdvForma = 'Cartão de Crédito';
+          const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
+          if (balcao) S.pdvClientId = balcao.id;
+        } else {
+          S.pdvForma = 'A prazo';
+        }
+        render();
+      });
+    });
     $('#pdvSearch')?.addEventListener('input', (e) => {
       S.pdvQuery = e.target.value;
       render({ id: 'pdvSearch', pos: e.target.selectionStart });
