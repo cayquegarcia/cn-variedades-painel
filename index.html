@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#C41230" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="CN Painel" />
+  <title>CN Variedades · Painel de Gestão</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="https://cnvariedades.com/img/icon%20ios.png" />
+  <link rel="apple-touch-icon" href="https://cnvariedades.com/img/icon%20ios.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" defer></script>
+</head>
+<body>
+  <div id="app">
+    <div class="boot-screen">
+      <img src="https://cnvariedades.com/logopng.png" alt="CN Variedades" class="boot-logo" />
+      <div class="boot-spinner"></div>
+      <p>Carregando Painel CN Variedades...</p>
+    </div>
+  </div>
+
+  <!-- Modal Global -->
+  <div id="modalBg" class="mbg" aria-hidden="true">
+    <div id="modalBox" class="mbox" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Toast Global -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Área exclusiva de Impressão ½ A4 Horizontal (A5 Landscape: 210mm x 148mm) -->
+  <div id="printArea" class="print-only"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
