@@ -6,13 +6,13 @@
   const TENANT_ID = 'cn-variedades';
   const LOGO_URL = 'https://cnvariedades.com/logopng.png';
 
+  const DINHEIRO_EM_CAIXA = 'Dinheiro em Caixa (CN / Farias)';
   const BANCOS_CN = [
     'Banco do Brasil · CN Variedades',
     'Sicredi · CN Variedades',
     'Itaú · CN Variedades',
     'Stone · CN Variedades (Cartão / Pix)',
     'Conta Farias (Varejo · Cartão / Pix)',
-    'Dinheiro em Caixa (CN / Farias)',
   ];
 
   const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Link Cartão'];
@@ -797,7 +797,7 @@
       <div class="chead">
         <div>
           <div class="ctitle">Registrar pagamento recebido</div>
-          <div class="csub">${esc(cli?.nome || venda?.cliente_nome || 'Cliente')} · Informe em qual banco o valor entrou</div>
+          <div class="csub">${esc(cli?.nome || venda?.cliente_nome || 'Cliente')}</div>
         </div>
         <button class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
@@ -820,9 +820,9 @@
           </div>
         </div>
 
-        <div class="field">
-          <label>Em qual banco o cliente depositou? *</label>
-          <select class="inp" id="pgBanco">
+        <div class="field" id="pgBancoField">
+          <label for="pgBanco">Banco de recebimento *</label>
+          <select class="inp" id="pgBanco" required>
             ${BANCOS_CN.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}
           </select>
         </div>
@@ -839,6 +839,17 @@
       </form>
     `);
 
+    const forma = $('#pgForma');
+    const banco = $('#pgBanco');
+    const bancoField = $('#pgBancoField');
+    function atualizarCampoBanco() {
+      const emDinheiro = forma.value === 'Dinheiro';
+      bancoField.style.display = emDinheiro ? 'none' : '';
+      banco.disabled = emDinheiro;
+    }
+    forma.addEventListener('change', atualizarCampoBanco);
+    atualizarCampoBanco();
+
     $('#frmPag').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#btnConfirmPag');
@@ -850,8 +861,8 @@
           p_venda_id: venda ? venda.id : null,
           p_referencia: $('#pgRef').value.trim(),
           p_valor: parseFloat($('#pgValor').value) || 0,
-          p_forma: $('#pgForma').value,
-          p_banco_depositado: $('#pgBanco').value,
+          p_forma: forma.value,
+          p_banco_depositado: forma.value === 'Dinheiro' ? DINHEIRO_EM_CAIXA : banco.value,
         });
         if (error) throw error;
         closeModal();
@@ -1938,7 +1949,7 @@
                   <div style="font-weight:700">${esc(p.referencia || 'Pagamento recebido')}</div>
                   <div class="csub" style="margin-top:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span>${fmtDateBr(p.data_pagamento)} · ${esc(p.forma)}</span>
-                    <span class="bank-pill">Banco: ${esc(p.banco_depositado)}</span>
+                    <span class="bank-pill">${p.banco_depositado === DINHEIRO_EM_CAIXA ? 'Dinheiro em caixa' : 'Banco: ' + esc(p.banco_depositado)}</span>
                   </div>
                 </div>
                 <strong style="color:var(--g);font-size:14px">+ ${fmtMoney(p.valor)}</strong>
@@ -1958,7 +1969,7 @@
                 </div>
                 <div class="fbar">
                   <strong>${fmtMoney(v.total)}</strong>
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa (escolher banco)</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa</button>
                 </div>
               </div>`
             )
@@ -2257,7 +2268,7 @@
                 </div>
                 <div class="fbar">
                   <strong>${fmtMoney(v.total)}</strong>
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa (banco)</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
                   <button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>
                 </div>
               </div>`
