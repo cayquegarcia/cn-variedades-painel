@@ -298,6 +298,24 @@
   };
 
   // ---------- Auth & Data Loading ----------
+  async function fetchAllClientes() {
+    const todos = [];
+    const pageSize = 1000;
+    for (let from = 0; from < 10000; from += pageSize) {
+      const { data, error } = await sb
+        .from('clientes')
+        .select('*')
+        .eq('cliente_id', TENANT_ID)
+        .order('nome')
+        .range(from, from + pageSize - 1);
+      if (error) return { data: todos, error };
+      if (!data || !data.length) break;
+      todos.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return { data: todos, error: null };
+  }
+
   async function loadAllData() {
     S.loading = true;
     render();
@@ -335,7 +353,7 @@
         isGestao()
           ? sb.from('produtos').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000)
           : sb.rpc('catalogo_venda_cn'),
-        sb.from('clientes').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000),
+        fetchAllClientes(),
         sb.from('vendas').select('*').eq('cliente_id', TENANT_ID).order('fechada_em', { ascending: false }).limit(500),
         sb.from('venda_itens').select('*').limit(2000),
         sb.from('pagamentos_clientes').select('*').eq('cliente_id', TENANT_ID).order('data_pagamento', { ascending: false }).limit(500),
@@ -2411,26 +2429,46 @@
   }
 
   function renderEquipe() {
-    return `<section class="card">
-      <div class="chead"><h2 class="ctitle">Equipe e metas do dia</h2>
-        ${isDono() ? '<button type="button" class="btn bp" id="btnNovoUsuario">+ Cadastrar usuário</button>' : ''}
-      </div>
-      ${S.equipe.map((u) => {
-        const atual = resumoVendedor(u);
-        const proprio = u.auth_user_id === S.session.user.id;
-        return `<div class="lrow equipe-linha">
-          <div><strong>${esc(u.nome)}</strong><div class="csub">${esc(u.email)} · ${u.ativo ? esc(u.papel) : 'Aguardando liberação'}</div>
-            <div class="csub">${fmtMoney(atual.valor)} em ${atual.pedidos} ${atual.pedidos === 1 ? 'pedido' : 'pedidos'}</div>
+    const pendentes = S.equipe.filter((u) => !u.ativo);
+    return `
+      ${isDono() ? `<section class="card" style="margin-bottom:14px;${pendentes.length ? 'background:#FFF8E7;border-color:#E5B95C' : ''}">
+        <div class="chead" style="margin-bottom:6px">
+          <div>
+            <h2 class="ctitle">Aprovação de acessos (${pendentes.length} ${pendentes.length === 1 ? 'pendente' : 'pendentes'})</h2>
+            <div class="csub">Libere com 1 clique quem estiver aguardando aprovação do dono</div>
           </div>
-          ${isDono() ? `<form class="equipe-form" data-editar-perfil="${esc(u.id)}">
-            <label>Perfil <select class="inp" name="papel" ${proprio ? 'disabled' : ''}>${['vendedor','gerente','dono'].map((papel) => `<option ${papel === u.papel ? 'selected' : ''}>${papel}</option>`).join('')}</select></label>
-            <label>Meta diária (R$) <input class="inp" name="meta" type="number" min="0" step="0.01" value="${Number(u.meta_diaria || 0)}" required /></label>
-            <label class="equipe-ativo"><input type="checkbox" name="ativo" ${u.ativo ? 'checked' : ''} ${proprio ? 'disabled' : ''} /> Ativo</label>
-            <button type="submit" class="btn bp">Salvar</button>
-          </form>` : `<span class="bdg b-n">Meta: ${Number(u.meta_diaria) ? fmtMoney(u.meta_diaria) : 'Sem meta'}</span>`}
-        </div>`;
-      }).join('')}
-    </section>`;
+          <button type="button" class="btn bp" id="btnNovoUsuario">+ Cadastrar usuário</button>
+        </div>
+        ${pendentes.length ? pendentes.map((u) => `
+          <div class="lrow">
+            <div>
+              <strong>${esc(u.nome)}</strong> <span class="bdg b-a">Aguardando aprovação</span>
+              <div class="csub">${esc(u.email)} · Perfil: ${esc(u.papel)}</div>
+            </div>
+            <button type="button" class="btn bwa bsm" data-aprovar-usuario="${esc(u.id)}">Aprovar acesso</button>
+          </div>`).join('') : '<div class="csub">Nenhum usuário pendente no momento. Todos os acessos cadastrados estão liberados.</div>'}
+      </section>` : ''}
+      <section class="card">
+        <div class="chead"><h2 class="ctitle">Equipe e metas do dia (${S.equipe.length})</h2></div>
+        ${S.equipe.map((u) => {
+          const atual = resumoVendedor(u);
+          const proprio = u.auth_user_id === S.session.user.id;
+          return `<div class="lrow equipe-linha">
+            <div>
+              <strong>${esc(u.nome)}</strong> <span class="bdg ${u.ativo ? 'b-g' : 'b-a'}">${u.ativo ? 'Aprovado' : 'Aguardando aprovação'}</span>
+              <div class="csub">${esc(u.email)} · ${esc(u.papel)}</div>
+              <div class="csub">${fmtMoney(atual.valor)} em ${atual.pedidos} ${atual.pedidos === 1 ? 'pedido' : 'pedidos'}</div>
+            </div>
+            ${isDono() ? `<form class="equipe-form" data-editar-perfil="${esc(u.id)}">
+              <label>Perfil <select class="inp" name="papel" ${proprio ? 'disabled' : ''}>${['vendedor','gerente','dono'].map((papel) => `<option ${papel === u.papel ? 'selected' : ''}>${papel}</option>`).join('')}</select></label>
+              <label>Meta diária (R$) <input class="inp" name="meta" type="number" min="0" step="0.01" value="${Number(u.meta_diaria || 0)}" required /></label>
+              <label class="equipe-ativo"><input type="checkbox" name="ativo" ${u.ativo ? 'checked' : ''} ${proprio ? 'disabled' : ''} /> Aprovado</label>
+              ${!u.ativo && !proprio ? `<button type="button" class="btn bwa bsm" data-aprovar-usuario="${esc(u.id)}">Aprovar</button>` : ''}
+              <button type="submit" class="btn bp">Salvar</button>
+            </form>` : `<span class="bdg b-n">Meta: ${Number(u.meta_diaria) ? fmtMoney(u.meta_diaria) : 'Sem meta'}</span>`}
+          </div>`;
+        }).join('')}
+      </section>`;
   }
 
   function abrirCadastroUsuario() {
@@ -2523,7 +2561,24 @@
       .sort((a, b) => Number(a.estoque) - Number(b.estoque))
       .slice(0, 6);
 
+    const pendentesAprovacao = isDono() ? S.equipe.filter((u) => !u.ativo) : [];
+
     return `
+      ${pendentesAprovacao.length ? `
+        <section class="card" style="background:#FFF8E7;border-color:#E5B95C;margin-bottom:14px">
+          <div class="chead" style="margin-bottom:6px">
+            <div>
+              <h2 class="ctitle">Aprovação pendente (${pendentesAprovacao.length})</h2>
+              <div class="csub">Usuários aguardando liberação do dono para entrar no painel</div>
+            </div>
+            <button type="button" class="btn bs bsm" data-go-tab="equipe">Abrir Equipe</button>
+          </div>
+          ${pendentesAprovacao.map((u) => `
+            <div class="lrow">
+              <div><strong>${esc(u.nome)}</strong><div class="csub">${esc(u.email)} · ${esc(u.papel)}</div></div>
+              <button type="button" class="btn bwa bsm" data-aprovar-usuario="${esc(u.id)}">Aprovar acesso</button>
+            </div>`).join('')}
+        </section>` : ''}
       <section class="dash-shortcuts" aria-labelledby="dashShortcutsTitle">
         <h2 id="dashShortcutsTitle">Atalhos rápidos</h2>
         <div class="dash-shortcut-grid">
@@ -4354,6 +4409,28 @@
     $('#btnLogout')?.addEventListener('click', doLogout);
     $('#btnLogoutMob')?.addEventListener('click', doLogout);
     $('#btnNovoUsuario')?.addEventListener('click', abrirCadastroUsuario);
+    document.querySelectorAll('[data-aprovar-usuario]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const u = S.equipe.find((x) => x.id === b.dataset.aprovarUsuario);
+        if (!u) return;
+        b.disabled = true;
+        b.textContent = 'Aprovando...';
+        const { error } = await sb.rpc('definir_perfil_cn', {
+          p_id: u.id,
+          p_papel: u.papel,
+          p_ativo: true,
+          p_meta: Number(u.meta_diaria || 0),
+        });
+        if (error) {
+          toast(`Erro ao aprovar: ${error.message}`);
+          b.disabled = false;
+          b.textContent = 'Aprovar acesso';
+        } else {
+          toast(`Acesso de ${u.nome} aprovado!`);
+          await loadAllData();
+        }
+      });
+    });
     document.querySelectorAll('[data-editar-perfil]').forEach((form) => {
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
