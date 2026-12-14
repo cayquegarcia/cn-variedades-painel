@@ -4,6 +4,7 @@
   const SUPABASE_URL = 'https://xhjzrdzaxnubjyqddyfb.supabase.co';
   const SUPABASE_KEY = 'sb_publishable_IYgyL3ucwa9Z6qR09jwLFw_W3sGlwNN';
   const TENANT_ID = 'cn-variedades';
+  const FUSO_LOJA = 'America/Sao_Paulo';
   const LOGO_URL = 'https://cnvariedades.com/logopng.png';
 
   const DINHEIRO_EM_CAIXA = 'Dinheiro em Caixa (CN / Farias)';
@@ -50,13 +51,16 @@
     pdvCliQuery: '',
     pdvCliOpen: false,
     pdvCart: [], // { codigo, nome, preco, preco_minimo, qtd, foto_url }
-    pdvForma: 'A prazo',
+    pdvForma: '',
     pdvPrazoMode: '30', // '30' | '45' | '60' | 'custom'
     pdvPrazoCustom: 15,
     pdvDescPct: 0,
     pdvEntrega: 'Retira no balcão',
     pdvOverrideBy: '',
     pdvBusy: false,
+    pdvSalvando: false,
+    pdvRascunho: null,
+    pdvRascunhos: [],
     pdvStep: 'itens', // itens | pagar
     pdvPick: 0,
     pdvLast: null, // { codigo, nome, foto_url, preco, added, canUndo }
@@ -73,7 +77,8 @@
     prodFilter: 'TODOS', // TODOS | CONFERIR | BAIXO | ZERADO
 
     // Financeiro state
-    finSubTab: 'receber', // receber | bancos | pagar
+    finSubTab: 'receber', // receber | bancos | pagar | contas
+    mostrarValores: false,
   };
 
   // ---------- Helpers ----------
@@ -89,6 +94,9 @@
   const fmtMoney = (n) =>
     Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const fmtInt = (n) => Number(n || 0).toLocaleString('pt-BR');
+  const diaDaLoja = new Intl.DateTimeFormat('pt-BR', {
+    timeZone: FUSO_LOJA, year: 'numeric', month: '2-digit', day: '2-digit',
+  });
 
   function fmtDateBr(iso) {
     if (!iso) return '—';
@@ -103,6 +111,7 @@
     const dt = new Date(iso);
     if (Number.isNaN(dt.getTime())) return fmtDateBr(iso);
     return dt.toLocaleString('pt-BR', {
+      timeZone: FUSO_LOJA,
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -120,13 +129,10 @@
     return `${y}-${m}-${d}`;
   }
 
-  function todayIso() {
-    return addDaysIso(0);
-  }
-
   function isToday(iso) {
     if (!iso) return false;
-    return String(iso).slice(0, 10) === todayIso();
+    const instante = new Date(iso);
+    return Number.isFinite(instante.getTime()) && diaDaLoja.format(instante) === diaDaLoja.format();
   }
 
   function formatDocMask(val) {
@@ -255,6 +261,7 @@
     fin: '<svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>',
     rotas: '<svg viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/><circle cx="12" cy="10" r="2.5"/></svg>',
     wpp: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1.2-5.1A8.5 8.5 0 1 1 21 11.5Z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>',
   };
 
   // ---------- Auth & Data Loading ----------
@@ -311,6 +318,7 @@
         cpRes,
         rotRes,
         autRes,
+        draftRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -322,8 +330,10 @@
         sb.from('contas_pagar').select('*').eq('cliente_id', TENANT_ID).order('vencimento').limit(500),
         sb.from('rotas').select('*').eq('cliente_id', TENANT_ID).order('nome'),
         sb.from('config_automacoes').select('*').eq('cliente_id', TENANT_ID).order('chave'),
+        sb.from('venda_rascunhos_cn').select('*').order('atualizado_em', { ascending: false }),
       ]);
 
+      if (venRes.error) throw venRes.error;
       S.empresas = empRes.data || [];
       S.categorias = catRes.data || [];
       S.produtos = prodRes.data || [];
@@ -333,6 +343,7 @@
       S.contasPagar = cpRes.data || [];
       S.rotas = rotRes.data || [];
       S.automacoes = autRes.data || [];
+      if (!draftRes.error) S.pdvRascunhos = draftRes.data || [];
 
       const byVenda = {};
       for (const it of itensRes.data || []) {
@@ -371,6 +382,12 @@
     sb.auth.onAuthStateChange(async (_event, session) => {
       const prevId = S.session?.user?.id;
       S.session = session;
+      if (session?.user?.id !== prevId) {
+        resetPdvPedido();
+        S.pdvRascunhos = [];
+        S.pdvClientId = '';
+        S.mostrarValores = false;
+      }
       if (session?.user && session.user.id !== prevId) {
         await ensurePerfil(session.user);
         await loadAllData();
@@ -1162,9 +1179,135 @@
   }
 
   // ---------- PDV Actions ----------
+  function resetPdvPedido() {
+    S.pdvCart = [];
+    S.pdvRascunho = null;
+    S.pdvForma = '';
+    S.pdvPrazoMode = '30';
+    S.pdvPrazoCustom = 15;
+    S.pdvDescPct = 0;
+    S.pdvEntrega = 'Retira no balcão';
+    S.pdvOverrideBy = '';
+    S.pdvLast = null;
+    S.pdvQuery = '';
+    S.pdvCliQuery = '';
+    S.pdvCliOpen = false;
+    S.pdvPick = 0;
+    S.pdvStep = 'itens';
+  }
+
+  async function salvarRascunhoPdv() {
+    if (!S.pdvCart.length || S.pdvSalvando || S.pdvBusy) return false;
+    const usuarioId = S.session?.user?.id;
+    const atual = S.pdvRascunho;
+    const pedido = {
+      empresaId: getEmpresaPdv().id,
+      clienteId: S.pdvClientId,
+      itens: S.pdvCart,
+      forma: S.pdvForma,
+      prazoMode: S.pdvPrazoMode,
+      prazoCustom: S.pdvPrazoCustom,
+      desconto: S.pdvDescPct,
+      entrega: S.pdvEntrega,
+    };
+    S.pdvSalvando = true;
+    render();
+    try {
+      const tabela = sb.from('venda_rascunhos_cn');
+      const operacao = atual
+        ? tabela.update({ pedido, versao: atual.versao + 1, atualizado_em: new Date().toISOString() })
+            .eq('id', atual.id).eq('versao', atual.versao)
+        : tabela.insert({ pedido });
+      const { data, error } = await operacao.select('*').maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('O rascunho mudou em outra tela. Reabra a lista.');
+      if (S.session?.user?.id !== usuarioId) return false;
+      S.pdvRascunhos = [data, ...S.pdvRascunhos.filter((r) => r.id !== data.id)];
+      resetPdvPedido();
+      toast('Rascunho salvo. Você pode continuar depois.');
+      return true;
+    } catch (err) {
+      toast(`Não foi possível salvar o rascunho. ${err.message}`);
+      return false;
+    } finally {
+      S.pdvSalvando = false;
+      render();
+    }
+  }
+
+  function editarRascunhoPdv(rascunho) {
+    const pedido = rascunho.pedido;
+    resetPdvPedido();
+    S.pdvRascunho = rascunho;
+    S.pdvEmpresaId = pedido.empresaId || '';
+    S.pdvClientId = pedido.clienteId || '';
+    S.pdvCart = pedido.itens.map((item) => {
+      const produto = S.produtos.find((p) => p.codigo === item.codigo);
+      return produto ? {
+        ...item,
+        nome: produto.nome,
+        preco: Number(produto.preco),
+        preco_minimo: Number(produto.preco_minimo || produto.preco * 0.9),
+        desc_max_pct: Number(produto.desc_max_pct ?? 10),
+        foto_url: produto.foto_url,
+      } : { ...item };
+    });
+    const formas = isFariasEmpresa(getEmpresaPdv()) ? FORMAS_PAG_FARIAS : FORMAS_PAG_CN;
+    S.pdvForma = formas.includes(pedido.forma) ? pedido.forma : '';
+    S.pdvPrazoMode = pedido.prazoMode;
+    S.pdvPrazoCustom = pedido.prazoCustom;
+    S.pdvDescPct = pedido.desconto;
+    S.pdvEntrega = pedido.entrega;
+    S.tab = 'pdv';
+    closeModal();
+    render({ id: 'pdvSearch', pos: 0 });
+  }
+
+  async function abrirRascunhosPdv() {
+    const usuarioId = S.session?.user?.id;
+    const { data, error } = await sb.from('venda_rascunhos_cn').select('*')
+      .order('atualizado_em', { ascending: false });
+    if (S.session?.user?.id !== usuarioId || S.tab !== 'pdv') return;
+    if (error) {
+      toast('Não foi possível carregar os rascunhos. Tente novamente.');
+      return;
+    }
+    S.pdvRascunhos = data || [];
+    const outros = S.pdvRascunhos.filter((r) => r.id !== S.pdvRascunho?.id);
+    openModal(`
+      <div class="chead">
+        <div class="ctitle">Rascunhos de venda</div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      ${outros.map((r) => {
+        const cliente = S.clientes.find((c) => c.id === r.pedido.clienteId);
+        const itens = r.pedido.itens.length;
+        return `
+          <div class="lrow">
+            <div>
+              <strong>${esc(cliente?.nome || 'Consumidor final')}</strong>
+              <div class="csub">${itens} ${itens === 1 ? 'item' : 'itens'} · ${fmtDateTimeBr(r.atualizado_em)}</div>
+            </div>
+            <button type="button" class="btn bs bsm" data-editar-rascunho="${esc(r.id)}">${S.pdvCart.length ? 'Guardar atual e abrir' : 'Continuar venda'}</button>
+          </div>`;
+      }).join('') || '<div class="empty">Nenhum outro rascunho salvo.</div>'}
+    `);
+    document.querySelectorAll('[data-editar-rascunho]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (S.pdvSalvando || S.pdvBusy) return;
+        const rascunho = S.pdvRascunhos.find((r) => r.id === btn.dataset.editarRascunho);
+        if (!rascunho) return;
+        if (S.pdvCart.length && !await salvarRascunhoPdv()) return;
+        editarRascunhoPdv(rascunho);
+      });
+    });
+    render();
+  }
+
   function addToCart(codigo, qty = 1, { replace = false } = {}) {
     const prod = S.produtos.find((p) => p.codigo === codigo);
     if (!prod) return;
+    S.pdvOverrideBy = '';
     const qtd = Math.max(1, parseInt(qty, 10) || 1);
     const existing = S.pdvCart.find((x) => x.codigo === codigo);
     if (existing) {
@@ -1197,6 +1340,7 @@
   function undoLastAdd() {
     const last = S.pdvLast;
     if (!last?.canUndo) return;
+    S.pdvOverrideBy = '';
     const it = S.pdvCart.find((x) => x.codigo === last.codigo);
     if (it) {
       it.qtd -= last.added || 0;
@@ -1343,6 +1487,7 @@
     });
     $('#aqRemove')?.addEventListener('click', () => {
       S.pdvCart = S.pdvCart.filter((x) => x.codigo !== codigo);
+      S.pdvOverrideBy = '';
       closeModal();
       toast(`"${prod.nome}" removido do pedido.`);
       render();
@@ -1366,13 +1511,18 @@
   function changeCartQty(codigo, delta) {
     const idx = S.pdvCart.findIndex((x) => x.codigo === codigo);
     if (idx < 0) return;
+    S.pdvOverrideBy = '';
     S.pdvCart[idx].qtd += delta;
     if (S.pdvCart[idx].qtd <= 0) S.pdvCart.splice(idx, 1);
     render();
   }
 
   async function fecharVenda() {
-    if (!S.pdvCart.length || S.pdvBusy) return;
+    if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando) return;
+    if (!S.pdvForma) {
+      toast('Escolha a forma de pagamento antes de finalizar.');
+      return;
+    }
     const cli = S.clientes.find((c) => c.id === S.pdvClientId);
     const subtotal = S.pdvCart.reduce((acc, it) => acc + it.preco * it.qtd, 0);
     const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
@@ -1396,7 +1546,8 @@
     render();
     try {
       const emp = getEmpresaPdv();
-      const { data, error } = await sb.rpc('fechar_venda_cn', {
+      const rascunho = S.pdvRascunho;
+      const argumentos = {
         p_empresa_id: emp.id || null,
         p_cliente_ref_id: cli ? cli.id : null,
         p_cliente_nome: cli ? cli.nome : 'Consumidor Final',
@@ -1407,16 +1558,16 @@
         p_entrega_tipo: S.pdvEntrega,
         p_autorizado_por: S.pdvOverrideBy || null,
         p_itens: S.pdvCart.map((it) => ({ codigo: it.codigo, qtd: it.qtd })),
-      });
+      };
+      const { data, error } = rascunho
+        ? await sb.rpc('finalizar_rascunho_venda_cn', {
+            ...argumentos, p_rascunho_id: rascunho.id, p_rascunho_versao: rascunho.versao,
+          })
+        : await sb.rpc('fechar_venda_cn', argumentos);
       if (error) throw error;
 
-      S.pdvCart = [];
-      S.pdvDescPct = 0;
-      S.pdvOverrideBy = '';
-      S.pdvLast = null;
-      S.pdvQuery = '';
-      S.pdvPick = 0;
-      S.pdvStep = 'itens';
+      if (rascunho) S.pdvRascunhos = S.pdvRascunhos.filter((r) => r.id !== rascunho.id);
+      resetPdvPedido();
       toast(`Venda ${data.numero_pedido} fechada! Estoque atualizado.`);
       await loadAllData();
       if (data?.id) openReceiptModal(data.id);
@@ -1430,6 +1581,23 @@
   }
 
   // ---------- Views ----------
+  function renderValoresToggle() {
+    return `<button type="button" class="btn bs valores-toggle" id="btnMostrarValores" aria-pressed="${S.mostrarValores}">
+      <span aria-hidden="true">${ICONS.eye}</span>
+      ${S.mostrarValores ? 'Ocultar valores' : 'Mostrar valores'}
+    </button>`;
+  }
+
+  function valorFinanceiro(valor) {
+    return S.mostrarValores ? fmtMoney(valor) : '<span class="valor-oculto" aria-label="Valor oculto">••••</span>';
+  }
+
+  function renderSalvarRascunho() {
+    return `<button type="button" class="btn bs bblock" id="btnSalvarRascunho" ${S.pdvCart.length ? '' : 'disabled'}>
+      ${S.pdvSalvando ? 'Salvando rascunho...' : 'Guardar como rascunho'}
+    </button>`;
+  }
+
   function renderAuth() {
     const isLogin = S.authMode === 'login';
     return `
@@ -1522,21 +1690,26 @@
         </div>
       </section>
 
+      <section class="dash-resumo">
+        <div class="chead">
+          <h2 class="ctitle">Resumo</h2>
+          ${renderValoresToggle()}
+        </div>
       <div class="kgrid">
         <div class="kcard">
           <div class="klbl">Vendas hoje</div>
           <div class="kval" style="color:var(--red)">${fmtMoney(totalHoje)}</div>
-          <div class="kmeta"><span class="bdg b-g">${vendasHoje.length} pedidos hoje</span></div>
+          <div class="kmeta"><span class="bdg b-g">${vendasHoje.length} ${vendasHoje.length === 1 ? 'pedido' : 'pedidos'} hoje</span></div>
         </div>
         <div class="kcard">
           <div class="klbl">A receber (A prazo)</div>
-          <div class="kval">${fmtMoney(totalAberto)}</div>
-          <div class="kmeta"><span class="bdg ${emAbertoVendas.length ? 'b-a' : 'b-g'}">${emAbertoVendas.length} notas abertas</span></div>
+          <div class="kval">${valorFinanceiro(totalAberto)}</div>
+          ${S.mostrarValores ? `<div class="kmeta"><span class="bdg ${emAbertoVendas.length ? 'b-a' : 'b-g'}">${emAbertoVendas.length} notas abertas</span></div>` : ''}
         </div>
         <div class="kcard">
           <div class="klbl">Recebido (Caixa + Bancos)</div>
-          <div class="kval" style="color:var(--g)">${fmtMoney(caixaTotal)}</div>
-          <div class="kmeta">${S.pagamentos.length} recebimentos registrados</div>
+          <div class="kval" style="color:var(--g)">${valorFinanceiro(caixaTotal)}</div>
+          ${S.mostrarValores ? `<div class="kmeta">${S.pagamentos.length} recebimentos registrados</div>` : ''}
         </div>
         <div class="kcard">
           <div class="klbl">Produtos no catálogo</div>
@@ -1544,6 +1717,7 @@
           <div class="kmeta"><span class="bdg b-a">${aConferir} a conferir</span> · ${S.categorias.length} categorias</div>
         </div>
       </div>
+      </section>
 
       <div class="g2">
         <div class="card">
@@ -1742,6 +1916,7 @@
         <button type="button" class="btn bp bblock" id="btnIrPagamento" ${S.pdvCart.length ? '' : 'disabled'}>
           Ir para pagamento
         </button>
+        ${renderSalvarRascunho()}
       </div>`;
   }
 
@@ -1796,6 +1971,7 @@
 
         <div>
           <div class="klbl" style="margin-bottom:5px">Forma de pagamento · ${isFarias ? 'Farias' : 'CN Variedades'}</div>
+          ${S.pdvForma ? '' : '<div class="csub pdv-pay-prompt">Escolha uma forma para poder finalizar.</div>'}
           <div class="pgridpay">
             ${formasPdv
               .map(
@@ -1873,17 +2049,25 @@
           <span class="klbl">Total</span>
           <span>${fmtMoney(t.total)}</span>
         </div>
-        <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:12px;font-size:14px" ${!S.pdvCart.length || S.pdvBusy ? 'disabled' : ''}>
-          ${S.pdvBusy ? 'Gravando pedido...' : 'Fechar venda e gerar ½ A4'}
-        </button>
+        <div class="pdv-end-actions">
+          ${renderSalvarRascunho()}
+          <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:12px;font-size:14px" ${!S.pdvCart.length || !S.pdvForma || S.pdvBusy ? 'disabled' : ''}>
+            ${S.pdvBusy ? 'Gravando pedido...' : 'Finalizar venda e gerar ½ A4'}
+          </button>
+        </div>
       </div>`;
   }
 
   function renderPdv() {
-    if (S.pdvStep === 'pagar') return renderPdvPayHtml();
     const t = pdvTotals();
     const q = S.pdvQuery.trim();
     return `
+      <section class="pdv-workspace" ${S.pdvBusy || S.pdvSalvando ? 'inert aria-busy="true"' : ''}>
+      <div class="pdv-workspace-bar">
+        <span>${S.pdvRascunho ? 'Editando rascunho' : 'Venda em andamento'}</span>
+        <button type="button" class="btn bs" id="btnVerRascunhos">Rascunhos${S.pdvRascunhos.length ? ` (${S.pdvRascunhos.length})` : ''}</button>
+      </div>
+      ${S.pdvStep === 'pagar' ? renderPdvPayHtml() : `
       <div class="pdv-sale">
         <div class="pdv-stage">
           ${renderPdvClientBlock()}
@@ -1908,7 +2092,8 @@
           ${renderPdvLastHtml()}
         </div>
         ${renderPdvTicketHtml(t.total)}
-      </div>`;
+      </div>`}
+      </section>`;
   }
 
   function renderClientDetail(cli) {
@@ -2278,7 +2463,7 @@
                   <div class="csub">Prazo ${v.prazo_dias}d · Vencimento: <strong>${fmtDateBr(v.data_vencimento)}</strong></div>
                 </div>
                 <div class="fbar">
-                  <strong>${fmtMoney(v.total)}</strong>
+                  <strong>${valorFinanceiro(v.total)}</strong>
                   <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
                   <button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>
                 </div>
@@ -2297,14 +2482,24 @@
                 <div class="lrow">
                   <div>
                     <span class="bank-pill">${esc(banco)}</span>
-                    <div class="csub" style="margin-top:3px">${info.qtd} ${info.qtd === 1 ? 'depósito registrado' : 'depósitos registrados'}</div>
+                    ${S.mostrarValores ? `<div class="csub" style="margin-top:3px">${info.qtd} ${info.qtd === 1 ? 'recebimento registrado' : 'recebimentos registrados'}</div>` : ''}
                   </div>
-                  <strong style="color:var(--g);font-size:15px">${fmtMoney(info.total)}</strong>
+                  <strong style="color:var(--g);font-size:15px">${valorFinanceiro(info.total)}</strong>
                 </div>`
                 )
                 .join('')
             : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'
         }`;
+    } else if (S.finSubTab === 'contas') {
+      body = `
+        <div class="fin-conexao">
+          <span class="dash-shortcut-icon dash-shortcut-fin" aria-hidden="true">${ICONS.fin}</span>
+          <div>
+            <h2 class="ctitle">Conexão bancária via MCP</h2>
+            <div class="csub">Área para vincular uma conta e consultar movimentações.</div>
+          </div>
+          <span class="bdg b-n">Aguardando configuração</span>
+        </div>`;
     } else {
       body = `
         <div class="fbar" style="justify-content:flex-end;margin-bottom:10px">
@@ -2333,16 +2528,20 @@
     }
 
     return `
+      <section class="dash-resumo">
+        <div class="chead">
+          <h2 class="ctitle">Resumo financeiro</h2>
+          ${renderValoresToggle()}
+        </div>
       <div class="kgrid">
         <div class="kcard">
           <div class="klbl">A receber (A prazo)</div>
-          <div class="kval" style="color:var(--a)">${fmtMoney(totalReceber)}</div>
-          <div class="kmeta">${abertas.length} notas abertas</div>
+          <div class="kval" style="color:var(--a)">${valorFinanceiro(totalReceber)}</div>
+          ${S.mostrarValores ? `<div class="kmeta">${abertas.length} notas abertas</div>` : ''}
         </div>
         <div class="kcard">
-          <div class="klbl">Recebido nos bancos</div>
-          <div class="kval" style="color:var(--g)">${fmtMoney(totalPags)}</div>
-          <div class="kmeta">${Object.keys(porBanco).length} bancos com entradas</div>
+          <div class="klbl">Recebimentos registrados</div>
+          <div class="kval" style="color:var(--g)">${valorFinanceiro(totalPags)}</div>
         </div>
         <div class="kcard">
           <div class="klbl">Contas a pagar</div>
@@ -2351,17 +2550,19 @@
         </div>
         <div class="kcard">
           <div class="klbl">Saldo projetado</div>
-          <div class="kval">${fmtMoney(totalPags + totalReceber - totalPagarAberto)}</div>
+          <div class="kval">${valorFinanceiro(totalPags + totalReceber - totalPagarAberto)}</div>
           <div class="kmeta">Recebido + a receber − a pagar</div>
         </div>
       </div>
+      </section>
 
       <div class="card">
         <div class="chead">
           <div class="subtabs">
-            <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber (${abertas.length})</button>
+            <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber${S.mostrarValores ? ` (${abertas.length})` : ''}</button>
             <button class="${S.finSubTab === 'bancos' ? 'on' : ''}" data-fin-sub="bancos">Entradas por banco</button>
             <button class="${S.finSubTab === 'pagar' ? 'on' : ''}" data-fin-sub="pagar">Contas a pagar (${S.contasPagar.length})</button>
+            <button class="${S.finSubTab === 'contas' ? 'on' : ''}" data-fin-sub="contas">Contas conectadas</button>
           </div>
         </div>
         ${body}
@@ -2408,7 +2609,7 @@
     const zerados = S.produtos.filter((p) => Number(p.estoque) === 0).length;
 
     const resumoTxt = [
-      `*CN VARIEDADES · RESUMO DO DIA (${fmtDateBr(todayIso())})*`,
+      `*CN VARIEDADES · RESUMO DO DIA (${diaDaLoja.format()})*`,
       `Vendas hoje: ${vendasHoje.length} pedidos · *${fmtMoney(totalHoje)}*`,
       `Notas em aberto (A prazo): *${fmtMoney(totalAberto)}*`,
       `Produtos cadastrados: ${S.produtos.length} (${zerados} zerados)`,
@@ -2660,11 +2861,16 @@
   function bindAppEvents() {
     document.querySelectorAll('[data-go-tab]').forEach((el) => {
       el.addEventListener('click', () => {
+        if (S.tab !== el.dataset.goTab) S.mostrarValores = false;
         S.tab = el.dataset.goTab;
         if (S.tab !== 'clientes') S.selectedClientId = null;
         if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
         render();
       });
+    });
+    $('#btnMostrarValores')?.addEventListener('click', () => {
+      S.mostrarValores = !S.mostrarValores;
+      render({ id: 'btnMostrarValores' });
     });
 
     $('#selEmpresa')?.addEventListener('change', (e) => {
@@ -2711,17 +2917,18 @@
     });
 
     // PDV bindings
+    $('#btnSalvarRascunho')?.addEventListener('click', salvarRascunhoPdv);
+    $('#btnVerRascunhos')?.addEventListener('click', abrirRascunhosPdv);
     document.querySelectorAll('[data-pdv-emp]').forEach((b) => {
       b.addEventListener('click', () => {
+        if (S.pdvEmpresaId === b.dataset.pdvEmp) return;
         S.pdvEmpresaId = b.dataset.pdvEmp;
         S.pdvOverrideBy = '';
+        S.pdvForma = '';
         const emp = getEmpresaPdv();
         if (isFariasEmpresa(emp)) {
-          S.pdvForma = 'Cartão de Crédito';
           const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
           if (balcao) S.pdvClientId = balcao.id;
-        } else {
-          S.pdvForma = 'A prazo';
         }
         render();
       });
@@ -2862,6 +3069,7 @@
       b.addEventListener('click', () => {
         const codigo = b.dataset.qtyRemove;
         S.pdvCart = S.pdvCart.filter((x) => x.codigo !== codigo);
+        S.pdvOverrideBy = '';
         if (S.pdvLast?.codigo === codigo) S.pdvLast = null;
         render(S.pdvStep === 'itens' ? { id: 'pdvSearch', pos: S.pdvQuery.length } : null);
       });
@@ -2954,10 +3162,12 @@
       });
     });
     document.querySelectorAll('[data-repeat-venda]').forEach((b) => {
-      b.addEventListener('click', () => {
+      b.addEventListener('click', async () => {
         const v = S.vendas.find((x) => x.id === b.dataset.repeatVenda);
         const its = S.vendaItensByVenda[b.dataset.repeatVenda] || [];
-        S.pdvCart = [];
+        if (!its.length || S.pdvBusy || S.pdvSalvando) return;
+        if (S.pdvCart.length && !await salvarRascunhoPdv()) return;
+        resetPdvPedido();
         for (const it of its) {
           const p = S.produtos.find((x) => x.codigo === it.produto_codigo);
           if (p) {

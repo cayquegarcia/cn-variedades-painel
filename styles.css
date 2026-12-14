@@ -304,6 +304,27 @@ a { color: inherit; }
 .klbl { font-size: 11px; font-weight: 600; color: var(--mut); }
 .kval { font-family: var(--disp); font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
 .kmeta { font-size: 11px; color: var(--mut); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.valores-toggle span { display: inline-flex; }
+.valores-toggle svg, .fin-conexao svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.valor-oculto { color: var(--mut); letter-spacing: 0.15em; }
+.fin-conexao {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0;
+}
+.fin-conexao > div { flex: 1 1 180px; }
+.fin-conexao .dash-shortcut-icon { margin: 0; }
+.fin-conexao .dash-shortcut-icon svg { width: 26px; height: 26px; }
 
 .bdg {
   display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
@@ -391,6 +412,11 @@ a { color: inherit; }
 }
 .pdv-sale { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.78fr); gap: 14px; align-items: start; }
 .pdv-stage { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pdv-workspace { display: grid; gap: 10px; }
+.pdv-workspace-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pdv-workspace-bar > span { color: var(--mut); font-weight: 600; }
+.pdv-end-actions { display: grid; gap: 8px; }
+.pdv-pay-prompt { margin-bottom: 6px; }
 .pdv-cli {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   background: #fff; border: 1px solid var(--bd); border-radius: 14px; padding: 10px 12px;
