@@ -16,9 +16,10 @@
     'Conta Farias (Varejo · Cartão / Pix)',
   ];
 
-  const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Link Cartão'];
-  const FORMAS_PAG_FARIAS = ['Cartão de Crédito', 'Pix', 'Cartão de Débito', 'Dinheiro', 'A prazo'];
+  const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Cheque', 'Link Cartão'];
+  const FORMAS_PAG_FARIAS = ['Cartão de Crédito', 'Pix', 'Cartão de Débito', 'Dinheiro', 'Cheque', 'A prazo'];
   const PRAZOS_PADRAO = [30, 45, 60];
+  const BANCOS_CHEQUE = ['Banco do Brasil', 'Sicredi', 'Itaú', 'Sicoob', 'Bradesco', 'Caixa', 'Santander', 'Outro'];
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -41,6 +42,11 @@
     vendaItensByVenda: {},
     pagamentos: [],
     contasPagar: [],
+    fornecedores: [],
+    entradas: [],
+    pagamentosFornecedores: [],
+    cheques: [],
+    pixDoDia: [],
     rotas: [],
     automacoes: [],
 
@@ -52,6 +58,9 @@
     pdvCliQuery: '',
     pdvCliOpen: false,
     pdvCart: [], // { codigo, nome, preco, preco_minimo, qtd, foto_url }
+    pdvCheques: [], // cheques anexados na venda atual quando forma === 'Cheque'
+    pdvPixAtual: null,
+    pdvPixCarregando: false,
     pdvForma: '',
     pdvPrazoMode: '30', // '30' | '45' | '60' | 'custom'
     pdvPrazoCustom: 15,
@@ -85,12 +94,26 @@
     prodVendidos: {},
 
     // Financeiro state
-    finSubTab: 'receber', // receber | bancos | pagar | contas | stone | vendas
+    finSubTab: 'receber', // receber | bancos | pagar | fornecedores | entrada | cheques | contas | stone | vendas
     finPrazo: '30',
     finVendasPrazo: '30',
     finVendasDias: 30,
     finVendas: { dados: [], carregando: false, erro: false },
     mostrarValores: false,
+
+    // Fornecedores, Entrada & Cheques state
+    selectedFornecedorId: null,
+    fornBusca: '',
+    chequeBusca: '',
+    chequeFiltro: '', // '' | 'Em caixa' | 'Repassado' | 'Compensado' | 'Devolvido'
+    entradaFornId: '',
+    entradaNota: '',
+    entradaData: '',
+    entradaVenc: '',
+    entradaObs: '',
+    entradaProdQuery: '',
+    entradaItens: [], // { produto_id, codigo, nome, qtd, custo_unitario }
+    entradaBusy: false,
   };
 
   // ---------- Helpers ----------
@@ -301,6 +324,11 @@
         metaRes,
         receberRes,
         resumoReceberRes,
+        fornRes,
+        entRes,
+        pagFornRes,
+        chqRes,
+        pixDiaRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -311,7 +339,7 @@
         sb.from('vendas').select('*').eq('cliente_id', TENANT_ID).order('fechada_em', { ascending: false }).limit(500),
         sb.from('venda_itens').select('*').limit(2000),
         sb.from('pagamentos_clientes').select('*').eq('cliente_id', TENANT_ID).order('data_pagamento', { ascending: false }).limit(500),
-        sb.from('contas_pagar').select('*').eq('cliente_id', TENANT_ID).order('vencimento').limit(500),
+        isGestao() ? sb.from('contas_pagar').select('*').eq('cliente_id', TENANT_ID).order('vencimento').limit(500) : {},
         sb.from('rotas').select('*').eq('cliente_id', TENANT_ID).order('nome'),
         sb.from('config_automacoes').select('*').eq('cliente_id', TENANT_ID).order('chave'),
         sb.from('venda_rascunhos_cn').select('*').order('atualizado_em', { ascending: false }),
@@ -320,6 +348,11 @@
         isGestao() ? sb.from('vendas').select('*').eq('cliente_id', TENANT_ID)
           .in('status', ['Em aberto', 'Vencido']).order('data_vencimento').limit(1000) : {},
         isGestao() ? sb.rpc('resumo_receber_cn') : {},
+        isGestao() ? sb.from('fornecedores').select('*').eq('cliente_id', TENANT_ID).eq('ativo', true).order('nome').limit(500) : {},
+        isGestao() ? sb.from('entradas_mercadoria').select('*').eq('cliente_id', TENANT_ID).order('data_entrada', { ascending: false }).limit(200) : {},
+        isGestao() ? sb.from('pagamentos_fornecedores').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(500) : {},
+        isGestao() ? sb.from('cheques').select('*').eq('cliente_id', TENANT_ID).order('data_cheque').limit(1000) : {},
+        isDono() ? sb.from('pix_do_dia').select('*').eq('cliente_id', TENANT_ID).eq('data_ref', addDaysIso(0)).order('prioridade').order('criado_em') : {},
       ]);
 
       if (venRes.error) throw venRes.error;
@@ -330,6 +363,11 @@
       S.vendas = venRes.data || [];
       S.pagamentos = pagRes.data || [];
       S.contasPagar = cpRes.data || [];
+      S.fornecedores = fornRes.data || [];
+      S.entradas = entRes.data || [];
+      S.pagamentosFornecedores = pagFornRes.data || [];
+      S.cheques = chqRes.data || [];
+      S.pixDoDia = pixDiaRes.data || [];
       S.rotas = rotRes.data || [];
       S.automacoes = autRes.data || [];
       S.equipe = equipeRes.data || [];
@@ -337,6 +375,9 @@
       S.vendasReceber = receberRes.data || [];
       S.resumoReceber = resumoReceberRes.data || {};
       if (!draftRes.error) S.pdvRascunhos = draftRes.data || [];
+      if (!S.entradaData) S.entradaData = addDaysIso(0);
+      if (!S.entradaVenc) S.entradaVenc = addDaysIso(30);
+      if (!isGestao()) S.tab = 'pdv';
 
       const byVenda = {};
       for (const it of itensRes.data || []) {
@@ -839,6 +880,7 @@
               <option value="Boleto">Boleto</option>
               <option value="Cartão">Cartão</option>
               <option value="Dinheiro">Dinheiro</option>
+              <option value="Cheque">Cheque</option>
             </select>
           </div>
         </div>
@@ -848,6 +890,10 @@
           <select class="inp" id="pgBanco" required>
             ${BANCOS_CN.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}
           </select>
+        </div>
+
+        <div class="csub" id="pgChequeHint" style="display:none;padding:9px 11px;border-radius:10px;background:#FFF8F0;border:1px solid #F0D9B5">
+          Ao confirmar, você vai informar os dados do cheque (digitando ou tirando foto de até 4 cheques) e ele entrará automaticamente em <strong>Cheques em caixa</strong>.
         </div>
 
         <div class="field">
@@ -865,16 +911,52 @@
     const forma = $('#pgForma');
     const banco = $('#pgBanco');
     const bancoField = $('#pgBancoField');
+    const chequeHint = $('#pgChequeHint');
     function atualizarCampoBanco() {
-      const emDinheiro = forma.value === 'Dinheiro';
-      bancoField.style.display = emDinheiro ? 'none' : '';
-      banco.disabled = emDinheiro;
+      const semBanco = forma.value === 'Dinheiro' || forma.value === 'Cheque';
+      bancoField.style.display = semBanco ? 'none' : '';
+      banco.disabled = semBanco;
+      if (chequeHint) chequeHint.style.display = forma.value === 'Cheque' ? '' : 'none';
     }
     forma.addEventListener('change', atualizarCampoBanco);
     atualizarCampoBanco();
 
     $('#frmPag').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const val = parseFloat($('#pgValor').value) || 0;
+      const ref = $('#pgRef').value.trim();
+      if (forma.value === 'Cheque') {
+        openChequeCaptureModal({
+          mode: 'manual',
+          clienteId: clienteId || null,
+          clienteNome: cli?.nome || venda?.cliente_nome || '',
+          defaultValor: val,
+          onSave: async (listaCheques) => {
+            const totalCheques = listaCheques.reduce((s, c) => s + Number(c.valor || 0), 0);
+            const { error: errPag } = await sb.rpc('registrar_pagamento_cliente_cn', {
+              p_cliente_ref_id: clienteId || null,
+              p_venda_id: venda ? venda.id : null,
+              p_referencia: ref || `Cheque(s) recebido(s)`,
+              p_valor: totalCheques > 0 ? totalCheques : val,
+              p_forma: 'Cheque',
+              p_banco_depositado: 'Cheques em Caixa',
+            });
+            if (errPag) throw errPag;
+            const { error: errChq } = await sb.rpc('registrar_cheques_cn', {
+              p_cheques: listaCheques,
+              p_cliente_ref_id: clienteId || null,
+              p_cliente_nome: cli?.nome || venda?.cliente_nome || '',
+              p_venda_id: venda ? venda.id : null,
+              p_empresa_id: getEmpresaAtiva().id,
+            });
+            if (errChq) throw errChq;
+            closeModal();
+            toast(`${listaCheques.length} ${listaCheques.length === 1 ? 'cheque registrado' : 'cheques registrados'} em caixa e pagamento baixado!`);
+            await loadAllData();
+          },
+        });
+        return;
+      }
       const btn = $('#btnConfirmPag');
       btn.disabled = true;
       btn.textContent = 'Registrando...';
@@ -882,8 +964,8 @@
         const { error } = await sb.rpc('registrar_pagamento_cliente_cn', {
           p_cliente_ref_id: clienteId || null,
           p_venda_id: venda ? venda.id : null,
-          p_referencia: $('#pgRef').value.trim(),
-          p_valor: parseFloat($('#pgValor').value) || 0,
+          p_referencia: ref,
+          p_valor: val,
           p_forma: forma.value,
           p_banco_depositado: forma.value === 'Dinheiro' ? DINHEIRO_EM_CAIXA : banco.value,
         });
@@ -1111,6 +1193,607 @@
     });
   }
 
+  // ---------- Fornecedores, Cheques & Baixas Modals ----------
+  function compressImageToBase64(file, maxSide = 1600) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Formato de imagem inválido.'));
+        img.onload = () => {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          resolve({ dataUrl, mime: 'image/jpeg' });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function openChequeCaptureModal({
+    mode = 'manual',
+    clienteId = null,
+    clienteNome = '',
+    defaultValor = 0,
+    onSave = null,
+  } = {}) {
+    let tab = mode === 'foto' ? 'foto' : 'manual';
+    let fotoUrl = '';
+    let fotoStatus = '';
+    let lendoFoto = false;
+    let selectedCliId = clienteId || '';
+    let selectedCliNome = clienteNome || (S.clientes.find((c) => c.id === selectedCliId)?.nome || '');
+    let linhas = [
+      {
+        banco: 'Sicredi',
+        numero: '',
+        titular: selectedCliNome || '',
+        valor: defaultValor > 0 ? Number(defaultValor).toFixed(2) : '',
+        data_cheque: addDaysIso(30),
+        observacoes: '',
+      },
+    ];
+
+    function renderChequeModal() {
+      const cliOpts = S.clientes
+        .map((c) => `<option value="${c.id}" ${c.id === selectedCliId ? 'selected' : ''}>${esc(c.nome)}</option>`)
+        .join('');
+      const totalSoma = linhas.reduce((s, l) => s + (parseFloat(l.valor) || 0), 0);
+
+      openModal(`
+        <div class="chead">
+          <div>
+            <div class="ctitle">Cadastrar cheques (até 4 por vez)</div>
+            <div class="csub">Digite manualmente ou tire uma foto com até 4 cheques juntos</div>
+          </div>
+          <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+        </div>
+
+        <div class="subtabs" style="margin-bottom:12px">
+          <button type="button" class="${tab === 'manual' ? 'on' : ''}" id="chqTabManual">Digitar manualmente</button>
+          <button type="button" class="${tab === 'foto' ? 'on' : ''}" id="chqTabFoto">Foto de até 4 cheques</button>
+        </div>
+
+        <form id="frmChequesCapture" style="display:flex;flex-direction:column;gap:11px">
+          ${!clienteId ? `
+            <div class="fgrid2">
+              <div class="field">
+                <label>Recebido de (cliente)</label>
+                <select class="inp" id="chqCliSel">
+                  <option value="">Outro / digitar titular</option>
+                  ${cliOpts}
+                </select>
+              </div>
+              <div class="field">
+                <label>Nome do cliente (se avulso)</label>
+                <input class="inp" id="chqCliNome" value="${esc(selectedCliNome)}" placeholder="Ex: Loja Acácia" />
+              </div>
+            </div>` : `<div class="csub">Cliente vinculado: <strong>${esc(selectedCliNome || 'Cliente')}</strong></div>`}
+
+          ${tab === 'foto' ? `
+            <div class="cheque-row-card" style="background:#FFF8F9;border-style:dashed">
+              <div class="field">
+                <label>Tirar foto ou escolher imagem (1 a 4 cheques na mesma foto)</label>
+                <input class="inp" id="chqFotoInp" type="file" accept="image/*" capture="environment" />
+              </div>
+              ${fotoUrl ? `<img src="${fotoUrl}" alt="Foto dos cheques" class="cheque-foto-preview" />` : ''}
+              ${lendoFoto ? '<div class="csub">Lendo dados dos cheques na foto...</div>' : ''}
+              ${fotoStatus ? `<div class="csub" style="color:var(--ink)">${esc(fotoStatus)}</div>` : ''}
+            </div>` : ''}
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong style="font-size:13px">Cheques (${linhas.length}/4) · Soma: ${fmtMoney(totalSoma)}</strong>
+            ${linhas.length < 4 ? '<button type="button" class="btn bs bsm" id="btnAddLinhaCheque">+ Outro cheque (até 4)</button>' : ''}
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:9px" id="chqLinhasWrap">
+            ${linhas.map((l, idx) => `
+              <div class="cheque-row-card" data-chq-idx="${idx}">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <strong style="font-size:12.5px">Cheque ${idx + 1}</strong>
+                  ${linhas.length > 1 ? `<button type="button" class="btn bs bsm" data-rm-chq-linha="${idx}">Remover</button>` : ''}
+                </div>
+                <div class="fgrid2">
+                  <div class="field">
+                    <label>Banco *</label>
+                    <input class="inp" list="bancosChequeList" data-chq-f="banco" data-idx="${idx}" value="${esc(l.banco)}" required placeholder="Ex: Sicredi, Itaú, BB" />
+                  </div>
+                  <div class="field">
+                    <label>Número do cheque *</label>
+                    <input class="inp" data-chq-f="numero" data-idx="${idx}" value="${esc(l.numero)}" required placeholder="Ex: 004218" />
+                  </div>
+                </div>
+                <div class="fgrid3">
+                  <div class="field">
+                    <label>Titular / Dono *</label>
+                    <input class="inp" data-chq-f="titular" data-idx="${idx}" value="${esc(l.titular)}" required placeholder="Nome no cheque" />
+                  </div>
+                  <div class="field">
+                    <label>Valor (R$) *</label>
+                    <input class="inp" type="number" step="0.01" min="0.01" data-chq-f="valor" data-idx="${idx}" value="${esc(l.valor)}" required />
+                  </div>
+                  <div class="field">
+                    <label>Data / Prazo *</label>
+                    <input class="inp" type="date" data-chq-f="data_cheque" data-idx="${idx}" value="${esc(l.data_cheque)}" required />
+                  </div>
+                </div>
+              </div>`).join('')}
+          </div>
+          <datalist id="bancosChequeList">
+            ${BANCOS_CHEQUE.map((b) => `<option value="${esc(b)}"></option>`).join('')}
+          </datalist>
+
+          <div class="fbar" style="justify-content:flex-end;margin-top:4px">
+            <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+            <button type="submit" class="btn bp" id="btnSalvarCheques">Confirmar ${linhas.length === 1 ? 'cheque' : `${linhas.length} cheques`}</button>
+          </div>
+        </form>
+      `);
+
+      $('#chqTabManual')?.addEventListener('click', () => { tab = 'manual'; renderChequeModal(); });
+      $('#chqTabFoto')?.addEventListener('click', () => { tab = 'foto'; renderChequeModal(); });
+      $('#chqCliSel')?.addEventListener('change', (e) => {
+        selectedCliId = e.target.value;
+        const c = S.clientes.find((x) => x.id === selectedCliId);
+        if (c) {
+          selectedCliNome = c.nome;
+          linhas.forEach((l) => { if (!l.titular) l.titular = c.nome; });
+        }
+        renderChequeModal();
+      });
+      $('#chqCliNome')?.addEventListener('input', (e) => { selectedCliNome = e.target.value; });
+
+      document.querySelectorAll('[data-chq-f]').forEach((inp) => {
+        inp.addEventListener('input', (e) => {
+          const idx = Number(e.target.dataset.idx);
+          const f = e.target.dataset.chqF;
+          if (linhas[idx]) linhas[idx][f] = e.target.value;
+        });
+      });
+
+      $('#btnAddLinhaCheque')?.addEventListener('click', () => {
+        if (linhas.length >= 4) return;
+        const base = linhas[linhas.length - 1] || {};
+        linhas.push({
+          banco: base.banco || 'Sicredi',
+          numero: '',
+          titular: base.titular || selectedCliNome || '',
+          valor: '',
+          data_cheque: addDaysIso(30 * (linhas.length + 1)),
+          observacoes: '',
+        });
+        renderChequeModal();
+      });
+
+      document.querySelectorAll('[data-rm-chq-linha]').forEach((b) => {
+        b.addEventListener('click', () => {
+          linhas.splice(Number(b.dataset.rmChqLinha), 1);
+          renderChequeModal();
+        });
+      });
+
+      $('#chqFotoInp')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          lendoFoto = true;
+          fotoStatus = '';
+          const { dataUrl, mime } = await compressImageToBase64(file);
+          fotoUrl = dataUrl;
+          renderChequeModal();
+          const { data, error } = await sb.functions.invoke('ler-cheques-cn', {
+            body: { image_base64: dataUrl, mime_type: mime },
+          });
+          lendoFoto = false;
+          if (error) {
+            fotoStatus = 'Foto anexada. Preencha ou confira os dados dos cheques abaixo.';
+          } else if (Array.isArray(data?.cheques) && data.cheques.length) {
+            linhas = data.cheques.slice(0, 4).map((c) => ({
+              banco: c.banco || '',
+              numero: String(c.numero || ''),
+              titular: c.titular || selectedCliNome || '',
+              valor: c.valor ? Number(c.valor).toFixed(2) : '',
+              data_cheque: c.data_cheque || addDaysIso(30),
+              observacoes: '',
+            }));
+            fotoStatus = `${linhas.length} ${linhas.length === 1 ? 'cheque lido' : 'cheques lidos'} da foto. Confira os campos antes de salvar.`;
+          } else {
+            fotoStatus = data?.message || 'Foto carregada! Preencha até 4 cheques abaixo olhando a imagem.';
+          }
+          renderChequeModal();
+        } catch (err) {
+          lendoFoto = false;
+          fotoStatus = `Não foi possível ler a imagem: ${err.message}`;
+          renderChequeModal();
+        }
+      });
+
+      $('#frmChequesCapture')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = linhas.map((l) => ({
+          banco: String(l.banco || '').trim(),
+          numero: String(l.numero || '').trim(),
+          titular: String(l.titular || '').trim(),
+          valor: Number(parseFloat(l.valor) || 0),
+          data_cheque: l.data_cheque || addDaysIso(0),
+          observacoes: String(l.observacoes || '').trim(),
+        }));
+        if (payload.some((c) => !c.banco || !c.numero || !c.titular || c.valor <= 0)) {
+          toast('Preencha banco, número, titular e valor em todos os cheques.');
+          return;
+        }
+        const btn = $('#btnSalvarCheques');
+        btn.disabled = true;
+        btn.textContent = 'Salvando...';
+        try {
+          if (onSave) {
+            await onSave(payload, { clienteId: selectedCliId || null, clienteNome: selectedCliNome });
+          } else {
+            const { error } = await sb.rpc('registrar_cheques_cn', {
+              p_cheques: payload,
+              p_cliente_ref_id: selectedCliId || null,
+              p_cliente_nome: selectedCliNome || payload[0].titular,
+              p_venda_id: null,
+              p_empresa_id: getEmpresaAtiva().id,
+            });
+            if (error) throw error;
+            closeModal();
+            toast(`${payload.length} ${payload.length === 1 ? 'cheque registrado' : 'cheques registrados'} em caixa!`);
+            await loadAllData();
+          }
+        } catch (err) {
+          console.error(err);
+          toast(`Erro ao salvar cheque: ${err.message}`);
+          btn.disabled = false;
+          btn.textContent = `Confirmar ${linhas.length === 1 ? 'cheque' : `${linhas.length} cheques`}`;
+        }
+      });
+    }
+
+    renderChequeModal();
+  }
+
+  function openChequesCaixaModal() {
+    let prazo = '15';
+    let customDias = 45;
+
+    function renderCaixaModal() {
+      const dias = prazo === 'outro' ? Math.max(1, parseInt(customDias, 10) || 1) : Number(prazo);
+      const limite = addDaysIso(dias);
+      const emCaixa = S.cheques
+        .filter((c) => c.status === 'Em caixa' && (!c.data_cheque || c.data_cheque <= limite))
+        .sort((a, b) => String(a.data_cheque || '').localeCompare(String(b.data_cheque || '')));
+      const soma = emCaixa.reduce((s, c) => s + Number(c.valor || 0), 0);
+
+      openModal(`
+        <div class="chead">
+          <div>
+            <div class="ctitle">Cheques em caixa por prazo</div>
+            <div class="csub">Valores disponíveis com data até o fim do prazo escolhido (inclui vencidos)</div>
+          </div>
+          <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+        </div>
+
+        <div class="prazo-caixa-btns" role="group" aria-label="Prazo dos cheques em caixa">
+          ${['15', '30', '60', 'outro'].map((p) => `
+            <button type="button" class="btn bs bsm" data-caixa-prazo="${p}" aria-pressed="${p === prazo}">
+              ${p === 'outro' ? 'Outro prazo' : `Até ${p} dias`}
+            </button>`).join('')}
+        </div>
+
+        ${prazo === 'outro' ? `
+          <div class="field" style="max-width:180px;margin-bottom:10px">
+            <label>Prazo em dias</label>
+            <input class="inp" id="inpCaixaDias" type="number" min="1" max="3650" value="${customDias}" />
+          </div>` : ''}
+
+        <div class="card" style="background:#EEF8F2;border-color:#CBEAD7;margin-bottom:12px;padding:12px">
+          <div class="klbl">Total em caixa até ${dias} dias (${fmtDateBr(limite)})</div>
+          <div class="kval" style="color:var(--g)">${fmtMoney(soma)} · ${emCaixa.length} ${emCaixa.length === 1 ? 'cheque' : 'cheques'}</div>
+        </div>
+
+        ${emCaixa.length ? emCaixa.map((c) => `
+          <div class="lrow">
+            <div>
+              <div style="font-weight:700">${esc(c.banco)} · Nº ${esc(c.numero)}</div>
+              <div class="csub">Titular: ${esc(c.titular)} · Cliente: ${esc(c.cliente_nome || '—')} · Data: ${fmtDateBr(c.data_cheque)}</div>
+            </div>
+            <strong>${fmtMoney(c.valor)}</strong>
+          </div>`).join('') : '<div class="empty">Nenhum cheque em caixa dentro deste prazo.</div>'}
+      `);
+
+      document.querySelectorAll('[data-caixa-prazo]').forEach((b) => {
+        b.addEventListener('click', () => {
+          prazo = b.dataset.caixaPrazo;
+          renderCaixaModal();
+          if (prazo === 'outro') $('#inpCaixaDias')?.focus();
+        });
+      });
+      $('#inpCaixaDias')?.addEventListener('input', (e) => {
+        customDias = Math.max(1, parseInt(e.target.value, 10) || 1);
+        renderCaixaModal();
+        const inp = $('#inpCaixaDias');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      });
+    }
+
+    renderCaixaModal();
+  }
+
+  function openNovoFornecedorModal(onCreated = null) {
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Novo fornecedor</div>
+          <div class="csub">Cadastre fornecedores para lançar entradas de mercadoria e contas</div>
+        </div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <form id="frmNovoForn" style="display:flex;flex-direction:column;gap:11px">
+        <div class="field">
+          <label>Nome fantasia / Apelido *</label>
+          <input class="inp" id="fnNome" required placeholder="Ex: Atacado Horizonte" />
+        </div>
+        <div class="fgrid2">
+          <div class="field">
+            <label>Razão social</label>
+            <input class="inp" id="fnRazao" placeholder="Opcional" />
+          </div>
+          <div class="field">
+            <label>CNPJ / CPF</label>
+            <input class="inp" id="fnDoc" placeholder="Opcional" />
+          </div>
+        </div>
+        <div class="fgrid2">
+          <div class="field">
+            <label>WhatsApp / Telefone</label>
+            <input class="inp" id="fnWpp" placeholder="(33) 99999-9999" />
+          </div>
+          <div class="field">
+            <label>Cidade</label>
+            <input class="inp" id="fnCidade" placeholder="Ex: São Paulo / GV" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Observações</label>
+          <input class="inp" id="fnObs" placeholder="Prazo combinado, chave Pix, contato..." />
+        </div>
+        <div class="fbar" style="justify-content:flex-end;margin-top:4px">
+          <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+          <button type="submit" class="btn bp" id="btnSalvarForn">Salvar fornecedor</button>
+        </div>
+      </form>
+    `);
+
+    $('#frmNovoForn')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#btnSalvarForn');
+      btn.disabled = true;
+      try {
+        const { data, error } = await sb.from('fornecedores').insert({
+          cliente_id: TENANT_ID,
+          nome: $('#fnNome').value.trim(),
+          razao_social: $('#fnRazao').value.trim(),
+          cpf_cnpj: $('#fnDoc').value.trim(),
+          whatsapp: $('#fnWpp').value.trim(),
+          cidade: $('#fnCidade').value.trim(),
+          observacoes: $('#fnObs').value.trim(),
+        }).select().single();
+        if (error) throw error;
+        closeModal();
+        toast('Fornecedor cadastrado!');
+        await loadAllData();
+        if (onCreated && data) onCreated(data);
+      } catch (err) {
+        toast(`Erro ao cadastrar fornecedor: ${err.message}`);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function openBaixaFornecedorModal(conta) {
+    if (!conta) return;
+    const saldo = Math.max(0, Number(conta.valor || 0) - Number(conta.valor_pago || 0));
+    const chequesCaixa = S.cheques.filter((c) => c.status === 'Em caixa');
+
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Dar baixa parcial ou total</div>
+          <div class="csub">${esc(conta.fornecedor)} · ${esc(conta.descricao || 'Conta a pagar')}</div>
+        </div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <div class="card" style="background:#FAF7F6;padding:11px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px">
+          <span>Total da conta: <strong>${fmtMoney(conta.valor)}</strong></span>
+          <span>Já pago: <strong>${fmtMoney(conta.valor_pago || 0)}</strong></span>
+          <span>Em aberto: <strong style="color:var(--red)">${fmtMoney(saldo)}</strong></span>
+        </div>
+      </div>
+      <form id="frmBaixaForn" style="display:flex;flex-direction:column;gap:11px">
+        <div class="fgrid2">
+          <div class="field">
+            <label>Forma de pagamento *</label>
+            <select class="inp" id="bfForma">
+              <option value="Cheque" ${chequesCaixa.length ? '' : ''}>Cheque recebido de cliente</option>
+              <option value="Pix" ${chequesCaixa.length ? '' : 'selected'}>Pix</option>
+              <option value="Dinheiro">Dinheiro</option>
+              <option value="Transferência">Transferência / TED</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Valor desta baixa (R$) *</label>
+            <input class="inp" id="bfValor" type="number" step="0.01" min="0.01" value="${saldo.toFixed(2)}" required />
+          </div>
+        </div>
+
+        <div class="field" id="bfChequeWrap">
+          <label>Cheque em caixa *</label>
+          ${chequesCaixa.length ? `
+            <select class="inp" id="bfChequeSel">
+              ${chequesCaixa.map((c) => `<option value="${c.id}" data-val="${c.valor}">${esc(c.banco)} · Nº ${esc(c.numero)} · ${esc(c.titular)} · ${fmtMoney(c.valor)} (${fmtDateBr(c.data_cheque)})</option>`).join('')}
+            </select>` : '<div class="csub" style="color:var(--red)">Nenhum cheque disponível em caixa. Cadastre um cheque ou escolha Pix/Dinheiro.</div>'}
+        </div>
+
+        <div class="field" id="bfBancoWrap">
+          <label>Conta / Banco de saída</label>
+          <select class="inp" id="bfBanco">
+            ${BANCOS_CN.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="fgrid2">
+          <div class="field">
+            <label>Data do pagamento</label>
+            <input class="inp" id="bfData" type="date" value="${addDaysIso(0)}" required />
+          </div>
+          <div class="field">
+            <label>Observação</label>
+            <input class="inp" id="bfObs" placeholder="Ex: 1ª parcela, comprovante..." />
+          </div>
+        </div>
+
+        <div class="csub" id="bfPreview" style="padding:9px 11px;border-radius:10px;background:#EEF8F2;color:var(--g)"></div>
+
+        <div class="fbar" style="justify-content:flex-end;margin-top:4px">
+          <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+          <button type="submit" class="btn bp" id="btnConfirmBaixaForn">Confirmar baixa</button>
+        </div>
+      </form>
+    `);
+
+    const formaEl = $('#bfForma');
+    const valEl = $('#bfValor');
+    const chqWrap = $('#bfChequeWrap');
+    const chqSel = $('#bfChequeSel');
+    const bancoWrap = $('#bfBancoWrap');
+    const preview = $('#bfPreview');
+
+    function syncBaixa() {
+      const emCheque = formaEl.value === 'Cheque';
+      const emDinheiro = formaEl.value === 'Dinheiro';
+      chqWrap.style.display = emCheque ? '' : 'none';
+      bancoWrap.style.display = emCheque || emDinheiro ? 'none' : '';
+      valEl.readOnly = emCheque;
+      if (emCheque && chqSel) {
+        const opt = chqSel.selectedOptions[0];
+        valEl.value = opt ? Number(opt.dataset.val || 0).toFixed(2) : '0.00';
+      }
+      const v = parseFloat(valEl.value) || 0;
+      const depois = Math.max(0, saldo - v);
+      preview.textContent = depois <= 0.005
+        ? 'Esta baixa quita a conta completamente.'
+        : `Baixa parcial · Saldo restante depois desta baixa: ${fmtMoney(depois)}`;
+    }
+    formaEl.addEventListener('change', syncBaixa);
+    chqSel?.addEventListener('change', syncBaixa);
+    valEl.addEventListener('input', syncBaixa);
+    syncBaixa();
+
+    $('#frmBaixaForn')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const forma = formaEl.value;
+      if (forma === 'Cheque' && !chqSel?.value) {
+        toast('Selecione um cheque em caixa.');
+        return;
+      }
+      const btn = $('#btnConfirmBaixaForn');
+      btn.disabled = true;
+      btn.textContent = 'Registrando...';
+      try {
+        const { data, error } = await sb.rpc('dar_baixa_fornecedor_cn', {
+          p_conta_pagar_id: conta.id,
+          p_forma: forma,
+          p_valor: parseFloat(valEl.value) || 0,
+          p_cheque_id: forma === 'Cheque' ? chqSel.value : null,
+          p_banco_origem: forma === 'Dinheiro' ? DINHEIRO_EM_CAIXA : (forma === 'Cheque' ? 'Cheque em caixa' : ($('#bfBanco')?.value || '')),
+          p_data_pagamento: $('#bfData').value || addDaysIso(0),
+          p_observacoes: $('#bfObs').value.trim(),
+        });
+        if (error) throw error;
+        closeModal();
+        toast(data?.status === 'Paga'
+          ? 'Conta quitada com sucesso!'
+          : `Baixa parcial registrada! Saldo restante: ${fmtMoney(data?.saldo_restante || 0)}`);
+        await loadAllData();
+      } catch (err) {
+        toast(`Erro ao dar baixa: ${err.message}`);
+        btn.disabled = false;
+        btn.textContent = 'Confirmar baixa';
+      }
+    });
+  }
+
+  function openVincularChequeModal(cheque) {
+    if (!cheque || cheque.status !== 'Em caixa') return;
+    const contasAbertas = S.contasPagar.filter((c) => c.status !== 'Paga');
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Vincular cheque a conta de fornecedor</div>
+          <div class="csub">${esc(cheque.banco)} · Nº ${esc(cheque.numero)} · ${fmtMoney(cheque.valor)} (${fmtDateBr(cheque.data_cheque)})</div>
+        </div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      ${contasAbertas.length ? `
+        <form id="frmVincularChq" style="display:flex;flex-direction:column;gap:11px">
+          <div class="field">
+            <label>Escolha a conta do fornecedor *</label>
+            <select class="inp" id="vcContaSel" required>
+              ${contasAbertas.map((c) => {
+                const rest = Math.max(0, Number(c.valor || 0) - Number(c.valor_pago || 0));
+                return `<option value="${c.id}">${esc(c.fornecedor)} · ${esc(c.descricao || 'Conta')} · Em aberto: ${fmtMoney(rest)} (Venc. ${fmtDateBr(c.vencimento)})</option>`;
+              }).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Observação</label>
+            <input class="inp" id="vcObs" placeholder="Opcional" />
+          </div>
+          <div class="fbar" style="justify-content:flex-end;margin-top:4px">
+            <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+            <button type="submit" class="btn bp" id="btnConfirmVincChq">Vincular e dar baixa</button>
+          </div>
+        </form>` : `
+        <div class="empty">Nenhuma conta aberta de fornecedor para vincular. Lance uma entrada de mercadoria ou conta a pagar primeiro.</div>
+        <div class="fbar" style="justify-content:flex-end;margin-top:10px">
+          <button type="button" class="btn bs" data-close-modal>Fechar</button>
+        </div>`}
+    `);
+
+    $('#frmVincularChq')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#btnConfirmVincChq');
+      btn.disabled = true;
+      try {
+        const { error } = await sb.rpc('dar_baixa_fornecedor_cn', {
+          p_conta_pagar_id: $('#vcContaSel').value,
+          p_forma: 'Cheque',
+          p_valor: Number(cheque.valor),
+          p_cheque_id: cheque.id,
+          p_banco_origem: 'Cheque em caixa',
+          p_data_pagamento: addDaysIso(0),
+          p_observacoes: $('#vcObs').value.trim(),
+        });
+        if (error) throw error;
+        closeModal();
+        toast('Cheque vinculado ao fornecedor e baixa registrada!');
+        await loadAllData();
+      } catch (err) {
+        toast(`Erro ao vincular cheque: ${err.message}`);
+        btn.disabled = false;
+      }
+    });
+  }
+
   // ---------- PDV search (nome aproximado, sem acento, palavras fora de ordem) ----------
   function foldText(v) {
     return String(v ?? '')
@@ -1231,6 +1914,9 @@
   function resetPdvPedido() {
     precosPedido++;
     S.pdvCart = [];
+    S.pdvCheques = [];
+    S.pdvPixAtual = null;
+    S.pdvPixCarregando = false;
     S.pdvRascunho = null;
     S.pdvForma = '';
     S.pdvPrazoMode = '30';
@@ -1581,10 +2267,30 @@
     render();
   }
 
+  async function carregarPixDoMomento() {
+    if (S.pdvForma !== 'Pix') return;
+    S.pdvPixCarregando = true;
+    render();
+    try {
+      const { total } = pdvTotals();
+      const { data, error } = await sb.rpc('pix_atual_venda_cn', { p_valor: Number(total || 0) });
+      if (!error) S.pdvPixAtual = data || null;
+    } catch (err) {
+      console.error(err);
+    } finally {
+      S.pdvPixCarregando = false;
+      render();
+    }
+  }
+
   async function fecharVenda() {
     if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando || S.pdvPrecosCarregando) return;
     if (!S.pdvForma) {
       toast('Escolha a forma de pagamento antes de finalizar.');
+      return;
+    }
+    if (S.pdvForma === 'Cheque' && !S.pdvCheques.length) {
+      toast('Informe os dados do cheque (manual ou por foto) antes de finalizar.');
       return;
     }
     const { cli, descPct, needsOverride } = pdvTotals();
@@ -1616,6 +2322,28 @@
           })
         : await sb.rpc('fechar_venda_cn', argumentos);
       if (error) throw error;
+
+      if (S.pdvForma === 'Cheque' && S.pdvCheques.length) {
+        const { error: chqErr } = await sb.rpc('registrar_cheques_cn', {
+          p_cheques: S.pdvCheques,
+          p_cliente_ref_id: cli ? cli.id : null,
+          p_cliente_nome: cli ? cli.nome : 'Consumidor Final',
+          p_venda_id: data?.id || null,
+          p_empresa_id: emp.id || null,
+        });
+        if (chqErr) {
+          console.error(chqErr);
+          toast(`Venda ${data.numero_pedido} fechada, mas houve erro ao salvar os cheques: ${chqErr.message}`);
+        }
+      }
+
+      if (S.pdvForma === 'Pix' && S.pdvPixAtual?.id) {
+        const { total } = pdvTotals();
+        await sb.rpc('registrar_uso_pix_dia_cn', {
+          p_pix_id: S.pdvPixAtual.id,
+          p_valor: Number(total || 0),
+        });
+      }
 
       if (rascunho) S.pdvRascunhos = S.pdvRascunhos.filter((r) => r.id !== rascunho.id);
       resetPdvPedido();
@@ -1658,9 +2386,9 @@
     const resumo = resumoVendedor(S.perfil);
     const meta = Number(S.perfil?.meta_diaria || 0);
     return `<section class="card venda-meta">
-      <div><div class="klbl">Minhas vendas hoje</div><strong class="kval">${fmtMoney(resumo.valor)}</strong></div>
-      <div><div class="klbl">Meta do dia</div><strong>${meta ? fmtMoney(meta) : 'Sem meta'}</strong></div>
-      <span class="csub">${resumo.pedidos} ${resumo.pedidos === 1 ? 'pedido' : 'pedidos'}</span>
+      <div><div class="klbl">Minhas vendas hoje</div><strong class="kval">${resumo.pedidos} ${resumo.pedidos === 1 ? 'venda' : 'vendas'}</strong></div>
+      <div><div class="klbl">Meu total hoje</div><strong>${fmtMoney(resumo.valor)}</strong></div>
+      <div><div class="klbl">Minha meta</div><strong>${meta ? fmtMoney(meta) : 'Sem meta'}</strong></div>
       ${meta ? `<progress aria-label="Progresso da meta diária" max="${meta}" value="${Math.min(meta, Number(resumo.valor))}"></progress>` : ''}
     </section>`;
   }
@@ -2135,6 +2863,56 @@
                         </div>`
                       : ''
                   }
+                </div>`
+              : ''
+          }
+          ${
+            S.pdvForma === 'Pix'
+              ? `<div class="pdv-pix-box">
+                  ${S.pdvPixCarregando
+                    ? '<div class="csub">Buscando chave Pix do momento...</div>'
+                    : S.pdvPixAtual
+                      ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                          <span class="klbl" style="color:#124A2E">Pix do momento · passe ao cliente</span>
+                          <span class="bdg b-g">Prioridade #${S.pdvPixAtual.prioridade}</span>
+                        </div>
+                        <div class="pdv-pix-chave">${esc(S.pdvPixAtual.chave_pix)}</div>
+                        <div class="csub" style="color:#1F5137">
+                          <strong>${esc(S.pdvPixAtual.apelido)}</strong>${S.pdvPixAtual.titular ? ` · Titular: ${esc(S.pdvPixAtual.titular)}` : ''}
+                        </div>
+                        ${S.pdvPixAtual.excede_restante ? '<div class="csub" style="color:var(--a)">Atenção: o valor desta venda passa do restante planejado para esta chave hoje.</div>' : ''}
+                        <div class="fbar" style="margin-top:2px">
+                          <button type="button" class="btn bwa bsm" id="btnCopiarPixAtual">Copiar chave Pix</button>
+                          <button type="button" class="btn bs bsm" id="btnAtualizarPixAtual">Atualizar chave</button>
+                        </div>`
+                      : '<div class="csub">Nenhuma chave Pix do dia configurada no financeiro para hoje. Confirme a chave com o financeiro.</div>'}
+                </div>`
+              : ''
+          }
+          ${
+            S.pdvForma === 'Cheque'
+              ? `<div class="pdv-cheques-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <div>
+                      <div class="klbl">Cheques recebidos nesta venda</div>
+                      <div class="csub">${S.pdvCheques.length ? `${S.pdvCheques.length} ${S.pdvCheques.length === 1 ? 'cheque' : 'cheques'} · Soma ${fmtMoney(S.pdvCheques.reduce((s, c) => s + Number(c.valor || 0), 0))}` : 'Digite manualmente ou tire foto de até 4 cheques.'}</div>
+                    </div>
+                    <div class="fbar">
+                      <button type="button" class="btn bs bsm" id="btnPdvChequeManual">+ Digitar</button>
+                      <button type="button" class="btn bp bsm" id="btnPdvChequeFoto">Foto (até 4)</button>
+                    </div>
+                  </div>
+                  ${S.pdvCheques.map((c, idx) => `
+                    <div class="lrow" style="padding:6px 0">
+                      <div>
+                        <div style="font-weight:700">${esc(c.banco)} · Nº ${esc(c.numero)}</div>
+                        <div class="csub">${esc(c.titular)} · Data ${fmtDateBr(c.data_cheque)}</div>
+                      </div>
+                      <div class="fbar">
+                        <strong>${fmtMoney(c.valor)}</strong>
+                        <button type="button" class="btn bs bsm" data-rm-pdv-cheque="${idx}">✕</button>
+                      </div>
+                    </div>`).join('')}
                 </div>`
               : ''
           }
@@ -2637,6 +3415,398 @@
       </section>`;
   }
 
+  function renderChequesAgendaAside() {
+    const hojeIso = addDaysIso(0);
+    const meses = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
+    const ativos = S.cheques
+      .filter((c) => c.status === 'Em caixa' || c.status === 'Repassado')
+      .sort((a, b) => {
+        const aHoje = a.data_cheque === hojeIso ? 0 : 1;
+        const bHoje = b.data_cheque === hojeIso ? 0 : 1;
+        if (aHoje !== bHoje) return aHoje - bHoje;
+        return String(a.data_cheque || '').localeCompare(String(b.data_cheque || ''));
+      })
+      .slice(0, 12);
+
+    const qtdHoje = ativos.filter((c) => c.data_cheque === hojeIso).length;
+
+    return `
+      <aside class="fin-agenda" aria-label="Agenda de cheques">
+        <div class="chead" style="margin-bottom:6px">
+          <div>
+            <div class="ctitle">Agenda de cheques</div>
+            <div class="csub">Na data do cheque o aviso fica em destaque</div>
+          </div>
+          ${qtdHoje ? `<span class="bdg b-a">${qtdHoje} hoje</span>` : `<span class="bdg b-n">${ativos.length} ativos</span>`}
+        </div>
+        <div class="fin-agenda-list">
+          ${ativos.length ? ativos.map((c) => {
+            const d = String(c.data_cheque || '').slice(0, 10);
+            const parts = d.split('-');
+            const dia = parts[2] || '--';
+            const mes = meses[(parseInt(parts[1], 10) || 1) - 1] || '';
+            const isHoje = d === hojeIso;
+            const rep = c.status === 'Repassado';
+            return `
+              <div class="cheque-agenda-item ${isHoje ? 'cheque-hoje' : ''}">
+                <span class="cheque-day">${esc(dia)}<small>${esc(mes)}</small></span>
+                <div class="cheque-agenda-info">
+                  <strong>${esc(c.banco)} · ${esc(c.numero)} ${isHoje ? '<span class="bdg b-a">Hoje</span>' : ''}</strong>
+                  <div class="csub">${rep ? `Repassado a ${esc(c.fornecedor_nome || 'Fornecedor')}` : `Recebido de ${esc(c.cliente_nome || c.titular)}`}</div>
+                </div>
+                <div class="cheque-agenda-val">
+                  <strong>${valorFinanceiro(c.valor)}</strong>
+                  <span class="bdg ${rep ? 'b-a' : 'b-g'}">${esc(c.status)}</span>
+                </div>
+              </div>`;
+          }).join('') : '<div class="empty" style="padding:16px 10px">Nenhum cheque em aberto. Cadastre ou receba um cheque para acompanhar as datas aqui.</div>'}
+        </div>
+        <div class="fbar" style="margin-top:10px">
+          <button type="button" class="btn bs bsm" style="flex:1" id="btnAgendaReceberCheque">+ Receber cheque</button>
+          <button type="button" class="btn bs bsm" data-fin-sub="cheques">Ver todos</button>
+        </div>
+      </aside>`;
+  }
+
+  function renderFinFornecedores() {
+    const q = foldText(S.fornBusca.trim());
+    const listaForn = S.fornecedores.filter((f) => !q || foldText(`${f.nome} ${f.razao_social || ''} ${f.cidade || ''}`).includes(q));
+    const sel = S.fornecedores.find((f) => f.id === S.selectedFornecedorId) || listaForn[0] || null;
+    if (sel && !S.selectedFornecedorId) S.selectedFornecedorId = sel.id;
+
+    const contasDoForn = sel
+      ? S.contasPagar.filter((c) => c.fornecedor_id === sel.id || foldText(c.fornecedor) === foldText(sel.nome))
+      : [];
+    const baixasDoForn = sel
+      ? S.pagamentosFornecedores.filter((p) => p.fornecedor_id === sel.id || foldText(p.fornecedor_nome) === foldText(sel.nome))
+      : [];
+    const saldoForn = (f) => S.contasPagar
+      .filter((c) => (c.fornecedor_id === f.id || foldText(c.fornecedor) === foldText(f.nome)) && c.status !== 'Paga')
+      .reduce((s, c) => s + Math.max(0, Number(c.valor || 0) - Number(c.valor_pago || 0)), 0);
+
+    return `
+      <div class="fbar" style="justify-content:space-between;margin-bottom:12px">
+        <input class="inp" id="fornSearchInp" style="max-width:300px" value="${esc(S.fornBusca)}" placeholder="Buscar fornecedor..." />
+        <div class="fbar">
+          <button type="button" class="btn bs bsm" data-fin-sub="entrada">+ Nova entrada</button>
+          <button type="button" class="btn bp bsm" id="btnNovoFornecedor">+ Novo fornecedor</button>
+        </div>
+      </div>
+
+      ${!S.fornecedores.length ? `
+        <div class="empty">Nenhum fornecedor cadastrado ainda. Clique em <strong>+ Novo fornecedor</strong> para começar a lançar entradas de mercadoria e contas.</div>
+      ` : `
+        <div class="forn-grid">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            ${sel ? `
+              <div class="card" style="padding:14px;background:#FFFDFC">
+                <div class="chead" style="margin-bottom:8px">
+                  <div>
+                    <div class="ctitle">${esc(sel.nome)}</div>
+                    <div class="csub">${[sel.cidade, sel.whatsapp, sel.cpf_cnpj].filter(Boolean).map(esc).join(' · ') || 'Fornecedor cadastrado'}</div>
+                  </div>
+                  <div class="fbar">
+                    <button type="button" class="btn bs bsm" data-entrada-forn="${sel.id}">+ Nova entrada</button>
+                  </div>
+                </div>
+                ${contasDoForn.length ? contasDoForn.map((c) => {
+                  const pago = Number(c.valor_pago || 0);
+                  const rest = Math.max(0, Number(c.valor || 0) - pago);
+                  return `
+                    <div class="lrow">
+                      <div>
+                        <div style="font-weight:700">${esc(c.descricao || 'Conta a pagar')} ${c.numero_nota ? `<span class="bdg b-n">NF ${esc(c.numero_nota)}</span>` : ''}</div>
+                        <div class="csub">Venc.: ${fmtDateBr(c.vencimento)} · Total ${fmtMoney(c.valor)} · Pago ${fmtMoney(pago)}</div>
+                      </div>
+                      <div class="fbar">
+                        <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
+                        <strong>${fmtMoney(rest > 0 ? rest : c.valor)}</strong>
+                        ${c.status !== 'Paga' ? `<button type="button" class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
+                      </div>
+                    </div>`;
+                }).join('') : '<div class="empty" style="padding:14px">Nenhuma conta lançada para este fornecedor. Use <strong>+ Nova entrada</strong> para dar entrada em mercadoria.</div>'}
+              </div>` : ''}
+
+            <div class="card" style="padding:14px">
+              <div class="ctitle" style="margin-bottom:8px">Todos os fornecedores (${listaForn.length})</div>
+              ${listaForn.map((f) => {
+                const rest = saldoForn(f);
+                return `
+                  <div class="lrow" style="cursor:pointer;${sel?.id === f.id ? 'background:#FFF5F7;margin:0 -8px;padding:10px 8px;border-radius:10px' : ''}" data-sel-forn="${f.id}">
+                    <div>
+                      <div style="font-weight:700">${esc(f.nome)}</div>
+                      <div class="csub">${esc(f.cidade || 'Fornecedor')} ${f.whatsapp ? `· ${esc(f.whatsapp)}` : ''}</div>
+                    </div>
+                    <div class="fbar">
+                      ${rest > 0 ? `<span class="bdg b-a">Em aberto: ${fmtMoney(rest)}</span>` : '<span class="bdg b-g">Em dia</span>'}
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px">
+            <div class="ctitle">Histórico de baixas</div>
+            <div class="csub">Cada pagamento registra data, forma e, quando houver, o cheque vinculado.</div>
+            <div class="flow-list">
+              ${baixasDoForn.length ? baixasDoForn.map((b) => `
+                <div class="flow-item">
+                  <div style="display:flex;justify-content:space-between;gap:8px">
+                    <strong>${fmtMoney(b.valor)} · ${esc(b.forma)}</strong>
+                    <span class="csub">${fmtDateBr(b.data_pagamento)}</span>
+                  </div>
+                  ${b.cheque_resumo ? `<div class="csub" style="margin-top:2px">Cheque: ${esc(b.cheque_resumo)}</div>` : ''}
+                  ${b.observacoes ? `<div class="csub">${esc(b.observacoes)}</div>` : ''}
+                </div>`).join('') : '<div class="empty" style="padding:14px">Nenhuma baixa registrada para este fornecedor ainda.</div>'}
+            </div>
+          </div>
+        </div>`}`;
+  }
+
+  function renderFinEntrada() {
+    const q = S.entradaProdQuery.trim();
+    const sugestoes = q ? rankProdutos(q, 6) : [];
+    const totalEntrada = S.entradaItens.reduce((s, it) => s + Number(it.qtd || 0) * Number(it.custo_unitario || 0), 0);
+    const totalPecas = S.entradaItens.reduce((s, it) => s + Number(it.qtd || 0), 0);
+    const fornSel = S.fornecedores.find((f) => f.id === S.entradaFornId);
+
+    return `
+      <div class="entrada-grid">
+        <form id="frmEntradaMerc" class="card" style="padding:15px;display:flex;flex-direction:column;gap:12px">
+          <div class="chead" style="margin-bottom:0">
+            <div>
+              <div class="ctitle">Nova entrada de mercadoria</div>
+              <div class="csub">Soma no estoque e lança a conta a pagar no fornecedor escolhido</div>
+            </div>
+            <button type="button" class="btn bs bsm" id="btnEntradaNovoForn">+ Novo fornecedor</button>
+          </div>
+
+          <div class="fgrid2">
+            <div class="field">
+              <label>Fornecedor *</label>
+              <select class="inp" id="entFornSel" required>
+                <option value="">Selecione o fornecedor...</option>
+                ${S.fornecedores.map((f) => `<option value="${f.id}" ${f.id === S.entradaFornId ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Número da nota / pedido</label>
+              <input class="inp" id="entNota" value="${esc(S.entradaNota)}" placeholder="Ex: NF 1042" />
+            </div>
+          </div>
+
+          <div class="fgrid2">
+            <div class="field">
+              <label>Data da entrada *</label>
+              <input class="inp" id="entData" type="date" value="${esc(S.entradaData || addDaysIso(0))}" required />
+            </div>
+            <div class="field">
+              <label>Vencimento da conta *</label>
+              <input class="inp" id="entVenc" type="date" value="${esc(S.entradaVenc || addDaysIso(30))}" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Adicionar produto (código ou nome aproximado)</label>
+            <input class="inp" id="entProdSearch" value="${esc(S.entradaProdQuery)}" placeholder="Digite código ou parte do nome do produto..." autocomplete="off" />
+            <div id="entProdSuggestWrap">${sugestoes.length ? `
+              <div class="entrada-suggest">
+                ${sugestoes.map((p) => `
+                  <button type="button" data-ent-add-prod="${esc(p.codigo)}">
+                    <span><strong>${esc(p.nome)}</strong> <span class="csub">Cód. ${esc(p.codigo)} · Estoque atual: ${p.estoque}</span></span>
+                    <strong>${fmtMoney(p.custo || p.preco)}</strong>
+                  </button>`).join('')}
+              </div>` : ''}</div>
+          </div>
+
+          <div>
+            <div class="klbl" style="margin-bottom:6px">Mercadorias desta entrada (${S.entradaItens.length})</div>
+            ${S.entradaItens.length ? S.entradaItens.map((it, idx) => `
+              <div class="lrow" style="gap:8px;flex-wrap:wrap">
+                <div style="flex:1;min-width:140px">
+                  <div style="font-weight:700">${esc(it.nome)}</div>
+                  <div class="csub">Cód. ${esc(it.codigo)}</div>
+                </div>
+                <div class="fbar">
+                  <label style="font-size:11px">Qtd
+                    <input class="inp inp-sm" style="width:72px" type="number" min="1" step="1" data-ent-qtd="${idx}" value="${it.qtd}" />
+                  </label>
+                  <label style="font-size:11px">Custo un. (R$)
+                    <input class="inp inp-sm" style="width:94px" type="number" min="0" step="0.01" data-ent-custo="${idx}" value="${Number(it.custo_unitario).toFixed(2)}" />
+                  </label>
+                  <strong>${fmtMoney(Number(it.qtd) * Number(it.custo_unitario))}</strong>
+                  <button type="button" class="btn bs bsm" data-ent-rm="${idx}">✕</button>
+                </div>
+              </div>`).join('') : '<div class="empty" style="padding:14px">Busque um produto acima e toque nele para adicionar à entrada.</div>'}
+          </div>
+
+          <div class="field">
+            <label>Observações</label>
+            <input class="inp" id="entObs" value="${esc(S.entradaObs)}" placeholder="Frete, condição, conferente..." />
+          </div>
+
+          <button type="submit" class="btn bp" id="btnConfirmEntrada" ${S.entradaBusy || !S.entradaItens.length ? 'disabled' : ''}>
+            ${S.entradaBusy ? 'Lançando entrada...' : `Confirmar entrada (${fmtMoney(totalEntrada)})`}
+          </button>
+        </form>
+
+        <div class="card" style="padding:15px">
+          <div class="ctitle">O que será lançado</div>
+          <div class="flow-list">
+            <div class="flow-item"><strong>Estoque</strong><div class="csub">+${totalPecas} ${totalPecas === 1 ? 'peça' : 'peças'} em ${S.entradaItens.length} ${S.entradaItens.length === 1 ? 'item' : 'itens'}</div></div>
+            <div class="flow-item"><strong>Conta a pagar</strong><div class="csub">${fmtMoney(totalEntrada)} em ${esc(fornSel?.nome || 'fornecedor a escolher')}</div></div>
+            <div class="flow-item"><strong>Vencimento</strong><div class="csub">${fmtDateBr(S.entradaVenc || addDaysIso(30))} · pronta para baixa parcial via cheque, Pix ou dinheiro</div></div>
+          </div>
+          ${S.entradas.length ? `
+            <div class="klbl" style="margin:14px 0 6px">Últimas entradas</div>
+            <div class="flow-list">
+              ${S.entradas.slice(0, 5).map((e) => `
+                <div class="flow-item">
+                  <strong>${esc(e.fornecedor_nome)}</strong>
+                  <div class="csub">${e.numero_nota ? `NF ${esc(e.numero_nota)} · ` : ''}${fmtDateBr(e.data_entrada)} · ${fmtMoney(e.total)}</div>
+                </div>`).join('')}
+            </div>` : ''}
+        </div>
+      </div>`;
+  }
+
+  function renderChequesListItemsHtml() {
+    const termo = foldText(S.chequeBusca.trim());
+    const filtro = S.chequeFiltro;
+    const filtrados = S.cheques.filter((c) => {
+      if (filtro && c.status !== filtro) return false;
+      if (!termo) return true;
+      return foldText([c.numero, c.banco, c.titular, c.cliente_nome, c.fornecedor_nome].join(' ')).includes(termo);
+    });
+    return filtrados.length ? filtrados.map((c) => {
+      const bdgCls = c.status === 'Em caixa' ? 'b-g' : c.status === 'Repassado' ? 'b-a' : c.status === 'Devolvido' ? 'b-r' : 'b-n';
+      return `
+        <div class="lrow" style="align-items:flex-start;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:200px">
+            <div style="font-weight:700">${esc(c.banco)} · Nº ${esc(c.numero)} <span class="bdg ${bdgCls}">${esc(c.status)}</span></div>
+            <div class="csub">Titular: <strong>${esc(c.titular)}</strong></div>
+            <div class="csub">Cliente: ${esc(c.cliente_nome || '—')}</div>
+            <div class="csub">
+              ${c.fornecedor_nome
+                ? `Fornecedor: <strong>${esc(c.fornecedor_nome)}</strong> · vinculado em ${fmtDateBr(c.vinculado_em)}`
+                : 'Fornecedor: disponível em caixa para vincular'}
+            </div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-weight:800;font-size:15px">${valorFinanceiro(c.valor)}</div>
+            <div class="csub">Data do cheque: ${fmtDateBr(c.data_cheque)}</div>
+            <div class="fbar" style="justify-content:flex-end;margin-top:6px">
+              ${c.status === 'Em caixa' ? `<button type="button" class="btn bp bsm" data-vincular-chq="${c.id}">Vincular a fornecedor</button>` : ''}
+              ${c.status === 'Em caixa' || c.status === 'Repassado' ? `<button type="button" class="btn bs bsm" data-chq-status="${c.id}" data-novo-status="Compensado">Compensado</button>` : ''}
+              ${c.status !== 'Devolvido' ? `<button type="button" class="btn bs bsm" data-chq-status="${c.id}" data-novo-status="Devolvido">Devolvido</button>` : ''}
+            </div>
+          </div>
+        </div>`;
+    }).join('') : '<div class="empty">Nenhum cheque encontrado com esse filtro.</div>';
+  }
+
+  function renderFinCheques() {
+    const filtro = S.chequeFiltro;
+    const emCaixa = S.cheques.filter((c) => c.status === 'Em caixa');
+
+    return `
+      <div class="fbar" style="justify-content:space-between;margin-bottom:12px;gap:8px;flex-wrap:wrap">
+        <div class="fbar" style="flex:1;min-width:220px">
+          <input class="inp" id="chqSearchInp" style="flex:1;min-width:190px" value="${esc(S.chequeBusca)}" placeholder="Buscar por número, titular, banco, cliente ou fornecedor..." />
+          <select class="sel" id="chqFiltroSel">
+            <option value="" ${!filtro ? 'selected' : ''}>Todas situações</option>
+            <option value="Em caixa" ${filtro === 'Em caixa' ? 'selected' : ''}>Em caixa (${emCaixa.length})</option>
+            <option value="Repassado" ${filtro === 'Repassado' ? 'selected' : ''}>Repassado</option>
+            <option value="Compensado" ${filtro === 'Compensado' ? 'selected' : ''}>Compensado</option>
+            <option value="Devolvido" ${filtro === 'Devolvido' ? 'selected' : ''}>Devolvido</option>
+          </select>
+        </div>
+        <div class="fbar">
+          <button type="button" class="btn bs bsm" id="btnChequeManual">+ Digitar cheque</button>
+          <button type="button" class="btn bp bsm" id="btnChequeFoto">Foto (até 4 cheques)</button>
+        </div>
+      </div>
+
+      <div id="chequesListWrap">${renderChequesListItemsHtml()}</div>`;
+  }
+
+  function renderFinPixDia() {
+    if (!isDono()) return '<div class="empty">Somente o dono pode configurar o Pix do dia.</div>';
+    const ativosComSaldo = S.pixDoDia.filter((p) => p.ativo && Number(p.valor_recebido || 0) < Number(p.valor_meta || 0));
+    const atualId = ativosComSaldo[0]?.id || null;
+    const proxPrioridade = S.pixDoDia.length ? Math.max(...S.pixDoDia.map((p) => Number(p.prioridade || 0))) + 1 : 1;
+
+    return `
+      <div class="forn-grid">
+        <div class="card" style="padding:14px">
+          <div class="chead" style="margin-bottom:8px">
+            <div>
+              <div class="ctitle">Fila de Pix de hoje (${fmtDateBr(addDaysIso(0))})</div>
+              <div class="csub">O vendedor vê automaticamente a chave ativa de maior prioridade conforme o valor que falta receber</div>
+            </div>
+          </div>
+          ${S.pixDoDia.length ? S.pixDoDia.map((p, idx) => {
+            const meta = Number(p.valor_meta || 0);
+            const rec = Number(p.valor_recebido || 0);
+            const falta = Math.max(0, meta - rec);
+            const pct = meta > 0 ? Math.min(100, Math.round((rec / meta) * 100)) : 0;
+            const statusBdg = !p.ativo
+              ? '<span class="bdg b-n">Pausado</span>'
+              : falta <= 0.005
+                ? '<span class="bdg b-g">Meta batida ✓</span>'
+                : p.id === atualId
+                  ? '<span class="bdg b-g">Ativo agora para vendedores</span>'
+                  : '<span class="bdg b-a">Na fila</span>';
+            return `
+              <div class="lrow" style="flex-direction:column;align-items:stretch;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
+                  <div>
+                    <div style="font-weight:700">#${p.prioridade} · ${esc(p.apelido)} ${statusBdg}</div>
+                    <div class="csub">Chave: <strong>${esc(p.chave_pix)}</strong>${p.titular ? ` · Titular: ${esc(p.titular)}` : ''}</div>
+                    <div class="csub">Recebido <strong>${fmtMoney(rec)}</strong> de <strong>${fmtMoney(meta)}</strong> · Falta <strong>${fmtMoney(falta)}</strong></div>
+                  </div>
+                  <div class="fbar">
+                    ${idx > 0 ? `<button type="button" class="btn bs bsm" data-pix-move="${p.id}" data-dir="-1" title="Subir prioridade">↑</button>` : ''}
+                    ${idx < S.pixDoDia.length - 1 ? `<button type="button" class="btn bs bsm" data-pix-move="${p.id}" data-dir="1" title="Descer prioridade">↓</button>` : ''}
+                    <button type="button" class="btn bs bsm" data-pix-toggle="${p.id}">${p.ativo ? 'Pausar' : 'Ativar'}</button>
+                    <button type="button" class="btn bs bsm" data-pix-del="${p.id}">Remover</button>
+                  </div>
+                </div>
+                <div class="pix-progress"><span style="width:${pct}%"></span></div>
+              </div>`;
+          }).join('') : '<div class="empty">Nenhum Pix cadastrado para hoje ainda. Cadastre ao lado a ordem das chaves e quanto precisa entrar em cada uma.</div>'}
+        </div>
+
+        <form id="frmNovoPixDia" class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
+          <div class="ctitle">+ Cadastrar Pix do dia</div>
+          <div class="csub">Ex.: Chave 1 até R$ 2.000, Chave 2 até R$ 5.000</div>
+          <div class="field">
+            <label>Apelido / Banco *</label>
+            <input class="inp" id="pxApelido" required placeholder="Ex: Sicredi CN, Itaú Mãe" />
+          </div>
+          <div class="field">
+            <label>Chave Pix *</label>
+            <input class="inp" id="pxChave" required placeholder="CNPJ, telefone, e-mail ou chave aleatória" />
+          </div>
+          <div class="field">
+            <label>Nome do titular (para conferência)</label>
+            <input class="inp" id="pxTitular" placeholder="Ex: CN Variedades Ltda" />
+          </div>
+          <div class="fgrid2">
+            <div class="field">
+              <label>Total a receber hoje (R$) *</label>
+              <input class="inp" id="pxMeta" type="number" step="0.01" min="0.01" required placeholder="2000.00" />
+            </div>
+            <div class="field">
+              <label>Prioridade (1 = primeiro) *</label>
+              <input class="inp" id="pxPrio" type="number" step="1" min="1" required value="${proxPrioridade}" />
+            </div>
+          </div>
+          <button type="submit" class="btn bp" id="btnSalvarPixDia">Salvar na fila de hoje</button>
+        </form>
+      </div>`;
+  }
+
   function renderFin() {
     const abertas = S.vendasReceber;
     const contasNoPrazo = (prazo) => {
@@ -2650,7 +3820,9 @@
     const totalPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
     const totalPagarAberto = S.contasPagar
       .filter((c) => c.status !== 'Paga')
-      .reduce((s, c) => s + Number(c.valor || 0), 0);
+      .reduce((s, c) => s + Math.max(0, Number(c.valor || 0) - Number(c.valor_pago || 0)), 0);
+    const chequesEmCaixa = S.cheques.filter((c) => c.status === 'Em caixa');
+    const totalChequesCaixa = chequesEmCaixa.reduce((s, c) => s + Number(c.valor || 0), 0);
 
     // Group payments by bank
     const porBanco = {};
@@ -2710,6 +3882,14 @@
                 .join('')
             : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'
         }`;
+    } else if (S.finSubTab === 'fornecedores') {
+      body = renderFinFornecedores();
+    } else if (S.finSubTab === 'entrada') {
+      body = renderFinEntrada();
+    } else if (S.finSubTab === 'cheques') {
+      body = renderFinCheques();
+    } else if (S.finSubTab === 'pix_dia') {
+      body = renderFinPixDia();
     } else if (S.finSubTab === 'vendas') {
       body = renderVendasFinanceiro();
     } else if (S.finSubTab === 'stone') {
@@ -2737,72 +3917,85 @@
     } else {
       body = `
         <div class="fbar" style="justify-content:flex-end;margin-bottom:10px">
+          <button class="btn bs bsm" data-fin-sub="entrada">+ Entrada de mercadoria</button>
           <button class="btn bp bsm" id="btnNovaCp">+ Nova conta a pagar</button>
         </div>
         ${
           S.contasPagar.length
             ? S.contasPagar
-                .map(
-                  (c) => `
+                .map((c) => {
+                  const pago = Number(c.valor_pago || 0);
+                  const rest = Math.max(0, Number(c.valor || 0) - pago);
+                  return `
                 <div class="lrow">
                   <div>
                     <div style="font-weight:700">${esc(c.fornecedor)} · <span class="bdg b-n">${esc(c.categoria)}</span></div>
-                    <div class="csub">${esc(c.descricao || '')} · Venc.: ${fmtDateBr(c.vencimento)}</div>
+                    <div class="csub">${esc(c.descricao || '')} · Venc.: ${fmtDateBr(c.vencimento)}${pago > 0 ? ` · Pago ${fmtMoney(pago)} de ${fmtMoney(c.valor)}` : ''}</div>
                   </div>
                   <div class="fbar">
-                    <span class="bdg ${c.status === 'Paga' ? 'b-g' : 'b-a'}">${esc(c.status)}</span>
-                    <strong>${fmtMoney(c.valor)}</strong>
-                    ${c.status !== 'Paga' ? `<button class="btn bs bsm" data-pagar-cp="${c.id}">Marcar paga</button>` : ''}
+                    <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
+                    <strong>${fmtMoney(c.status === 'Paga' ? c.valor : rest)}</strong>
+                    ${c.status !== 'Paga' ? `<button class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
                   </div>
-                </div>`
-                )
+                </div>`;
+                })
                 .join('')
             : '<div class="empty">Nenhuma conta a pagar lançada ainda.</div>'
         }`;
     }
 
     return `
-      ${['contas', 'stone', 'vendas'].includes(S.finSubTab) ? '' : `<section class="dash-resumo">
-        <div class="chead">
-          <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : 'Resumo financeiro'}</h2>
-          ${renderValoresToggle()}
-        </div>
-      ${S.finSubTab === 'receber' ? '' : `
-      <div class="kgrid">
-        <div class="kcard">
-          <div class="klbl">A receber (A prazo)</div>
-          <div class="kval" style="color:var(--a)">${valorFinanceiro(totalReceber)}</div>
-          ${S.mostrarValores ? `<div class="kmeta">${abertas.length} notas abertas</div>` : ''}
-        </div>
-        <div class="kcard">
-          <div class="klbl">Recebimentos registrados</div>
-          <div class="kval" style="color:var(--g)">${valorFinanceiro(totalPags)}</div>
-        </div>
-        <div class="kcard">
-          <div class="klbl">Contas a pagar</div>
-          <div class="kval" style="color:var(--red)">${fmtMoney(totalPagarAberto)}</div>
-          <div class="kmeta">${S.contasPagar.filter((c) => c.status !== 'Paga').length} pendentes</div>
-        </div>
-        <div class="kcard">
-          <div class="klbl">Saldo projetado</div>
-          <div class="kval">${valorFinanceiro(totalPags + totalReceber - totalPagarAberto)}</div>
-          <div class="kmeta">Recebido + a receber − a pagar</div>
-        </div>
-      </div>`}
-      </section>`}
+      <div class="fin-layout">
+        <div class="fin-main">
+          ${['contas', 'stone', 'vendas'].includes(S.finSubTab) ? '' : `<section class="dash-resumo">
+            <div class="chead">
+              <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : 'Resumo financeiro'}</h2>
+              ${renderValoresToggle()}
+            </div>
+          ${S.finSubTab === 'receber' ? '' : `
+          <div class="kgrid">
+            <div class="kcard">
+              <div class="klbl">A receber (A prazo)</div>
+              <div class="kval" style="color:var(--a)">${valorFinanceiro(totalReceber)}</div>
+              ${S.mostrarValores ? `<div class="kmeta">${abertas.length} notas abertas</div>` : ''}
+            </div>
+            <div class="kcard">
+              <div class="klbl">Contas a pagar</div>
+              <div class="kval" style="color:var(--red)">${fmtMoney(totalPagarAberto)}</div>
+              <div class="kmeta">${S.contasPagar.filter((c) => c.status !== 'Paga').length} pendentes</div>
+            </div>
+            <button type="button" class="kcard kcard-click" id="btnCardChequesCaixa">
+              <div class="klbl">Cheques em caixa</div>
+              <div class="kval" style="color:var(--g)">${chequesEmCaixa.length} ${chequesEmCaixa.length === 1 ? 'cheque' : 'cheques'}</div>
+              <div class="kmeta">${S.mostrarValores ? `${fmtMoney(totalChequesCaixa)} · ` : ''}Toque para ver por prazo</div>
+            </button>
+            <div class="kcard">
+              <div class="klbl">Recebimentos registrados</div>
+              <div class="kval" style="color:var(--g)">${valorFinanceiro(totalPags)}</div>
+              <div class="kmeta">Saldo proj.: ${valorFinanceiro(totalPags + totalReceber - totalPagarAberto)}</div>
+            </div>
+          </div>`}
+          </section>`}
 
-      <div class="card">
-        <div class="chead">
-          <div class="subtabs">
-            <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber</button>
-            <button class="${S.finSubTab === 'bancos' ? 'on' : ''}" data-fin-sub="bancos">Entradas por banco</button>
-            <button class="${S.finSubTab === 'pagar' ? 'on' : ''}" data-fin-sub="pagar">Contas a pagar (${S.contasPagar.length})</button>
-            <button class="${S.finSubTab === 'contas' ? 'on' : ''}" data-fin-sub="contas">Contas conectadas</button>
-            <button class="${S.finSubTab === 'stone' ? 'on' : ''}" data-fin-sub="stone">Stone</button>
-            <button class="${S.finSubTab === 'vendas' ? 'on' : ''}" data-fin-sub="vendas">Vendas</button>
+          <div class="card">
+            <div class="chead">
+              <div class="subtabs">
+                <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber</button>
+                <button class="${S.finSubTab === 'fornecedores' ? 'on' : ''}" data-fin-sub="fornecedores">Fornecedores (${S.fornecedores.length})</button>
+                <button class="${S.finSubTab === 'entrada' ? 'on' : ''}" data-fin-sub="entrada">Entrada de mercadoria</button>
+                <button class="${S.finSubTab === 'cheques' ? 'on' : ''}" data-fin-sub="cheques">Cheques (${chequesEmCaixa.length})</button>
+                ${isDono() ? `<button class="${S.finSubTab === 'pix_dia' ? 'on' : ''}" data-fin-sub="pix_dia">Pix do dia (${S.pixDoDia.length})</button>` : ''}
+                <button class="${S.finSubTab === 'pagar' ? 'on' : ''}" data-fin-sub="pagar">Contas a pagar (${S.contasPagar.length})</button>
+                <button class="${S.finSubTab === 'bancos' ? 'on' : ''}" data-fin-sub="bancos">Entradas por banco</button>
+                <button class="${S.finSubTab === 'vendas' ? 'on' : ''}" data-fin-sub="vendas">Vendas</button>
+                <button class="${S.finSubTab === 'stone' ? 'on' : ''}" data-fin-sub="stone">Stone</button>
+                <button class="${S.finSubTab === 'contas' ? 'on' : ''}" data-fin-sub="contas">Contas conectadas</button>
+              </div>
+            </div>
+            ${body}
           </div>
         </div>
-        ${body}
+        ${renderChequesAgendaAside()}
       </div>`;
   }
 
@@ -2902,6 +4095,7 @@
   ];
 
   function canOpenTab(id) {
+    if (!isGestao()) return id === 'pdv';
     if (['dash', 'pdv'].includes(id)) return true;
     if (id === 'wpp') return isDono();
     return isGestao();
@@ -2916,12 +4110,14 @@
           <button type="button" class="btn bs" id="btnLogout">Sair</button></div>
       </div></div>`;
     }
-    if (!canOpenTab(S.tab)) S.tab = 'dash';
+    if (!S.loading && !canOpenTab(S.tab)) S.tab = isGestao() ? 'dash' : 'pdv';
     const cur = NAV_ITEMS.find((n) => n.id === S.tab) || NAV_ITEMS[0];
     let viewHtml = '';
     if (S.loading) {
       viewHtml = '<div class="card" style="text-align:center;padding:40px"><div class="boot-spinner" style="margin:0 auto 10px"></div>Carregando dados do banco...</div>';
-    } else if (S.tab === 'dash') viewHtml = isGestao() ? renderDash() : renderVendedor();
+    } else if (!isGestao()) {
+      viewHtml = renderPdv();
+    } else if (S.tab === 'dash') viewHtml = renderDash();
     else if (S.tab === 'pdv') viewHtml = renderPdv();
     else if (S.tab === 'clientes') viewHtml = renderClientes();
     else if (S.tab === 'produtos') viewHtml = renderProdutos();
@@ -2929,6 +4125,40 @@
     else if (S.tab === 'rotas') viewHtml = renderRotas();
     else if (S.tab === 'wpp') viewHtml = renderWpp();
     else if (S.tab === 'equipe') viewHtml = renderEquipe();
+
+    if (!S.loading && !isGestao()) {
+      return `
+        <div class="shell shell-vendedor">
+          <div class="main">
+            <header class="tbar">
+              <div style="display:flex;align-items:center;gap:10px">
+                <img src="${LOGO_URL}" alt="CN Variedades" style="height:28px;object-fit:contain" />
+                <div>
+                  <h1>Venda rápida</h1>
+                  <div class="sub">${esc(S.perfil?.nome || 'Vendedor')} · somente suas vendas</div>
+                </div>
+              </div>
+              <div class="tact">
+                <button class="btn bs" id="btnSync">Atualizar</button>
+                <button class="btn bs" id="btnLogout">Sair</button>
+              </div>
+            </header>
+
+            <header class="ios-top">
+              <div style="display:flex;align-items:center;gap:8px">
+                <img src="${LOGO_URL}" alt="CN" style="height:24px;object-fit:contain" />
+                <h1>Venda rápida</h1>
+              </div>
+              <div class="fbar">
+                <button class="btn bs bsm" id="btnSyncMob">↻</button>
+                <button class="btn bs bsm" id="btnLogoutMob">Sair</button>
+              </div>
+            </header>
+
+            <main class="cont">${viewHtml}</main>
+          </div>
+        </div>`;
+    }
 
     const empOptions = `
       <option value="ALL" ${S.empresaFilter === 'ALL' ? 'selected' : ''}>Todas as empresas (${S.empresas.length})</option>
@@ -3341,9 +4571,24 @@
       b.addEventListener('click', () => {
         S.pdvForma = b.dataset.pdvForma;
         S.pdvOverrideBy = '';
-        render();
+        if (S.pdvForma === 'Pix') {
+          void carregarPixDoMomento();
+        } else {
+          render();
+        }
       });
     });
+    $('#btnCopiarPixAtual')?.addEventListener('click', async () => {
+      const chave = S.pdvPixAtual?.chave_pix;
+      if (!chave) return;
+      try {
+        await navigator.clipboard.writeText(chave);
+        toast('Chave Pix copiada!');
+      } catch {
+        toast(`Chave Pix: ${chave}`);
+      }
+    });
+    $('#btnAtualizarPixAtual')?.addEventListener('click', () => void carregarPixDoMomento());
     document.querySelectorAll('[data-prazo-mode]').forEach((b) => {
       b.addEventListener('click', () => {
         S.pdvPrazoMode = b.dataset.prazoMode;
@@ -3369,6 +4614,33 @@
       render();
     });
     $('#btnFecharVenda')?.addEventListener('click', fecharVenda);
+
+    // PDV cheques bindings
+    const abrirChequePdv = (mode) => {
+      const cli = S.clientes.find((c) => c.id === S.pdvClientId);
+      const t = pdvTotals();
+      const jaInformado = S.pdvCheques.reduce((s, c) => s + Number(c.valor || 0), 0);
+      openChequeCaptureModal({
+        mode,
+        clienteId: cli?.id || null,
+        clienteNome: cli?.nome || 'Consumidor Final',
+        defaultValor: Math.max(0, t.total - jaInformado),
+        onSave: async (novos) => {
+          S.pdvCheques.push(...novos);
+          closeModal();
+          toast(`${novos.length} ${novos.length === 1 ? 'cheque anexado' : 'cheques anexados'} à venda.`);
+          render();
+        },
+      });
+    };
+    $('#btnPdvChequeManual')?.addEventListener('click', () => abrirChequePdv('manual'));
+    $('#btnPdvChequeFoto')?.addEventListener('click', () => abrirChequePdv('foto'));
+    document.querySelectorAll('[data-rm-pdv-cheque]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.pdvCheques.splice(Number(b.dataset.rmPdvCheque), 1);
+        render();
+      });
+    });
 
     // Clients bindings (partial DOM update so mobile keyboard never closes)
     const bindClientRows = (root = document) => {
@@ -3563,15 +4835,260 @@
       <p class="csub">A conexão da Stone ainda está pendente. Depósitos, agenda e taxas aparecem aqui assim que a conta for vinculada.</p>
     `));
     $('#btnNovaCp')?.addEventListener('click', openNewContaPagarModal);
-    document.querySelectorAll('[data-pagar-cp]').forEach((b) => {
+    document.querySelectorAll('[data-baixa-cp]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const c = S.contasPagar.find((x) => x.id === b.dataset.baixaCp);
+        if (c) openBaixaFornecedorModal(c);
+      });
+    });
+
+    // Cheques em caixa card & Agenda
+    $('#btnCardChequesCaixa')?.addEventListener('click', openChequesCaixaModal);
+    $('#btnAgendaReceberCheque')?.addEventListener('click', () => openChequeCaptureModal({ mode: 'manual' }));
+
+    // Fornecedores bindings
+    $('#fornSearchInp')?.addEventListener('input', (e) => {
+      S.fornBusca = e.target.value;
+      render({ id: 'fornSearchInp', pos: e.target.selectionStart });
+    });
+    $('#btnNovoFornecedor')?.addEventListener('click', () =>
+      openNovoFornecedorModal((f) => {
+        S.selectedFornecedorId = f.id;
+        render();
+      })
+    );
+    document.querySelectorAll('[data-sel-forn]').forEach((el) => {
+      el.addEventListener('click', () => {
+        S.selectedFornecedorId = el.dataset.selForn;
+        render();
+      });
+    });
+    document.querySelectorAll('[data-entrada-forn]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.entradaFornId = b.dataset.entradaForn;
+        S.finSubTab = 'entrada';
+        render();
+      });
+    });
+
+    // Entrada de mercadoria bindings
+    $('#btnEntradaNovoForn')?.addEventListener('click', () =>
+      openNovoFornecedorModal((f) => {
+        S.entradaFornId = f.id;
+        render();
+      })
+    );
+    $('#entFornSel')?.addEventListener('change', (e) => {
+      S.entradaFornId = e.target.value;
+      render();
+    });
+    $('#entNota')?.addEventListener('input', (e) => { S.entradaNota = e.target.value; });
+    $('#entData')?.addEventListener('change', (e) => { S.entradaData = e.target.value; });
+    $('#entVenc')?.addEventListener('change', (e) => { S.entradaVenc = e.target.value; render(); });
+    $('#entObs')?.addEventListener('input', (e) => { S.entradaObs = e.target.value; });
+    const bindEntSuggest = (root = document) => {
+      root.querySelectorAll('[data-ent-add-prod]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const p = S.produtos.find((x) => x.codigo === b.dataset.entAddProd);
+          if (!p) return;
+          const existente = S.entradaItens.find((x) => x.codigo === p.codigo);
+          if (existente) {
+            existente.qtd += 1;
+          } else {
+            S.entradaItens.push({
+              produto_id: p.id,
+              codigo: p.codigo,
+              nome: p.nome,
+              qtd: 1,
+              custo_unitario: Number(p.custo || p.preco || 0),
+            });
+          }
+          S.entradaProdQuery = '';
+          render({ id: 'entProdSearch', pos: 0 });
+        });
+      });
+    };
+    bindEntSuggest(document);
+    $('#entProdSearch')?.addEventListener('input', (e) => {
+      S.entradaProdQuery = e.target.value;
+      const wrap = $('#entProdSuggestWrap');
+      if (wrap) {
+        const q = S.entradaProdQuery.trim();
+        const sugs = q ? rankProdutos(q, 6) : [];
+        wrap.innerHTML = sugs.length ? `
+          <div class="entrada-suggest">
+            ${sugs.map((p) => `
+              <button type="button" data-ent-add-prod="${esc(p.codigo)}">
+                <span><strong>${esc(p.nome)}</strong> <span class="csub">Cód. ${esc(p.codigo)} · Estoque atual: ${p.estoque}</span></span>
+                <strong>${fmtMoney(p.custo || p.preco)}</strong>
+              </button>`).join('')}
+          </div>` : '';
+        bindEntSuggest(wrap);
+      }
+    });
+    document.querySelectorAll('[data-ent-qtd]').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const idx = Number(e.target.dataset.entQtd);
+        if (S.entradaItens[idx]) {
+          S.entradaItens[idx].qtd = Math.max(1, parseInt(e.target.value, 10) || 1);
+          render();
+        }
+      });
+    });
+    document.querySelectorAll('[data-ent-custo]').forEach((inp) => {
+      inp.addEventListener('change', (e) => {
+        const idx = Number(e.target.dataset.entCusto);
+        if (S.entradaItens[idx]) {
+          S.entradaItens[idx].custo_unitario = Math.max(0, parseFloat(e.target.value) || 0);
+          render();
+        }
+      });
+    });
+    document.querySelectorAll('[data-ent-rm]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.entradaItens.splice(Number(b.dataset.entRm), 1);
+        render();
+      });
+    });
+    $('#frmEntradaMerc')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!S.entradaFornId) {
+        toast('Selecione o fornecedor antes de confirmar.');
+        return;
+      }
+      if (!S.entradaItens.length) {
+        toast('Adicione pelo menos um produto na entrada.');
+        return;
+      }
+      S.entradaBusy = true;
+      render();
+      try {
+        const { data, error } = await sb.rpc('registrar_entrada_mercadoria_cn', {
+          p_empresa_id: getEmpresaAtiva().id,
+          p_fornecedor_id: S.entradaFornId,
+          p_numero_nota: S.entradaNota.trim(),
+          p_data_entrada: S.entradaData || addDaysIso(0),
+          p_vencimento: S.entradaVenc || addDaysIso(30),
+          p_observacoes: S.entradaObs.trim(),
+          p_itens: S.entradaItens.map((it) => ({
+            produto_id: it.produto_id,
+            codigo: it.codigo,
+            qtd: it.qtd,
+            custo_unitario: it.custo_unitario,
+          })),
+        });
+        if (error) throw error;
+        S.selectedFornecedorId = S.entradaFornId;
+        S.entradaNota = '';
+        S.entradaObs = '';
+        S.entradaProdQuery = '';
+        S.entradaItens = [];
+        S.finSubTab = 'fornecedores';
+        toast(`Entrada lançada! +${data?.qtd_total || 0} peças no estoque e conta de ${fmtMoney(data?.total || 0)} no fornecedor.`);
+        await loadAllData();
+      } catch (err) {
+        console.error(err);
+        toast(`Erro ao lançar entrada: ${err.message}`);
+      } finally {
+        S.entradaBusy = false;
+        render();
+      }
+    });
+
+    // Cheques bindings
+    const bindChequeRowBtns = (root = document) => {
+      root.querySelectorAll('[data-vincular-chq]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const c = S.cheques.find((x) => x.id === b.dataset.vincularChq);
+          if (c) openVincularChequeModal(c);
+        });
+      });
+      root.querySelectorAll('[data-chq-status]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const id = b.dataset.chqStatus;
+          const novo = b.dataset.novoStatus;
+          const { error } = await sb.from('cheques').update({ status: novo }).eq('id', id);
+          if (error) toast(`Erro ao atualizar cheque: ${error.message}`);
+          else {
+            toast(`Cheque marcado como ${novo}.`);
+            await loadAllData();
+          }
+        });
+      });
+    };
+    bindChequeRowBtns(document);
+    $('#chqSearchInp')?.addEventListener('input', (e) => {
+      S.chequeBusca = e.target.value;
+      const wrap = $('#chequesListWrap');
+      if (wrap) {
+        wrap.innerHTML = renderChequesListItemsHtml();
+        bindChequeRowBtns(wrap);
+      }
+    });
+    $('#chqFiltroSel')?.addEventListener('change', (e) => {
+      S.chequeFiltro = e.target.value;
+      render();
+    });
+    $('#btnChequeManual')?.addEventListener('click', () => openChequeCaptureModal({ mode: 'manual' }));
+    $('#btnChequeFoto')?.addEventListener('click', () => openChequeCaptureModal({ mode: 'foto' }));
+
+    // Pix do dia (dono) bindings
+    $('#frmNovoPixDia')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#btnSalvarPixDia');
+      btn.disabled = true;
+      try {
+        const { error } = await sb.from('pix_do_dia').insert({
+          cliente_id: TENANT_ID,
+          data_ref: addDaysIso(0),
+          apelido: $('#pxApelido').value.trim(),
+          chave_pix: $('#pxChave').value.trim(),
+          titular: $('#pxTitular').value.trim(),
+          valor_meta: parseFloat($('#pxMeta').value) || 0,
+          prioridade: parseInt($('#pxPrio').value, 10) || 1,
+          ativo: true,
+        });
+        if (error) throw error;
+        toast('Pix do dia salvo na fila!');
+        await loadAllData();
+      } catch (err) {
+        toast(`Erro ao salvar Pix do dia: ${err.message}`);
+        btn.disabled = false;
+      }
+    });
+    document.querySelectorAll('[data-pix-toggle]').forEach((b) => {
       b.addEventListener('click', async () => {
-        const { error } = await sb
-          .from('contas_pagar')
-          .update({ status: 'Paga', pago_em: new Date().toISOString() })
-          .eq('id', b.dataset.pagarCp);
+        const item = S.pixDoDia.find((x) => x.id === b.dataset.pixToggle);
+        if (!item) return;
+        const { error } = await sb.from('pix_do_dia').update({ ativo: !item.ativo }).eq('id', item.id);
         if (error) toast(`Erro: ${error.message}`);
         else {
-          toast('Conta marcada como paga!');
+          toast(item.ativo ? 'Pix pausado.' : 'Pix ativado.');
+          await loadAllData();
+        }
+      });
+    });
+    document.querySelectorAll('[data-pix-move]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const idx = S.pixDoDia.findIndex((x) => x.id === b.dataset.pixMove);
+        const dir = Number(b.dataset.dir);
+        const targetIdx = idx + dir;
+        if (idx < 0 || targetIdx < 0 || targetIdx >= S.pixDoDia.length) return;
+        const a = S.pixDoDia[idx];
+        const c = S.pixDoDia[targetIdx];
+        await Promise.all([
+          sb.from('pix_do_dia').update({ prioridade: c.prioridade }).eq('id', a.id),
+          sb.from('pix_do_dia').update({ prioridade: a.prioridade }).eq('id', c.id),
+        ]);
+        await loadAllData();
+      });
+    });
+    document.querySelectorAll('[data-pix-del]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const { error } = await sb.from('pix_do_dia').delete().eq('id', b.dataset.pixDel);
+        if (error) toast(`Erro: ${error.message}`);
+        else {
+          toast('Pix removido da fila de hoje.');
           await loadAllData();
         }
       });

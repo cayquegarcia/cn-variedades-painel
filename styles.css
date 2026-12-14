@@ -720,6 +720,117 @@ a { color: inherit; }
   .itab svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 }
 
+/* Seller-only clean mode (desktop & mobile) */
+.shell-vendedor { display: block; min-height: 100vh; }
+.shell-vendedor .main { width: 100%; max-width: 1120px; margin: 0 auto; }
+.shell-vendedor .tbar { display: flex; }
+.shell-vendedor .ios-tabs { display: none !important; }
+@media (max-width: 860px) {
+  .shell-vendedor { padding-bottom: 16px; }
+  .shell-vendedor .tbar { display: none; }
+}
+
+/* Financeiro + Balão lateral Agenda de Cheques */
+.fin-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 16px;
+  align-items: start;
+}
+.fin-main { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.fin-agenda {
+  position: sticky; top: 14px;
+  background: #FFFDFC; border: 1px solid var(--bd);
+  border-radius: 16px; padding: 15px;
+  box-shadow: var(--shadow-sm);
+}
+.fin-agenda-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.cheque-agenda-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 9px 10px; border-radius: 12px; border: 1px solid var(--bd);
+  background: #fff;
+}
+.cheque-agenda-item.cheque-hoje {
+  background: #FFF5DB; border-color: #E5B95C;
+  box-shadow: 0 2px 10px rgba(180, 120, 20, 0.14);
+}
+.cheque-day {
+  min-width: 44px; padding: 5px 4px; border-radius: 10px;
+  background: #FCE8EC; color: var(--red); text-align: center;
+  font-weight: 800; font-size: 13px; line-height: 1.1; flex-shrink: 0;
+}
+.cheque-day small { display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+.cheque-agenda-info { flex: 1; min-width: 0; font-size: 12px; }
+.cheque-agenda-info strong { display: block; font-size: 12.5px; }
+.cheque-agenda-val { text-align: right; white-space: nowrap; font-size: 12.5px; }
+.cheque-agenda-val strong { display: block; }
+
+.kcard-click {
+  text-align: left; cursor: pointer; font: inherit; color: inherit;
+  transition: border-color 0.15s, transform 0.12s;
+}
+.kcard-click:hover { border-color: var(--red); transform: translateY(-1px); }
+
+.cheque-foto-preview {
+  width: 100%; max-height: 240px; object-fit: contain;
+  border-radius: 12px; border: 1px solid var(--bd2); background: #FAF7F6;
+}
+.cheque-row-card {
+  border: 1px solid var(--bd); border-radius: 12px; padding: 11px;
+  background: #FAF7F6; display: flex; flex-direction: column; gap: 8px;
+}
+.pdv-cheques-box {
+  border: 1px solid var(--bd2); border-radius: 12px; padding: 11px;
+  background: #FFFBF9; margin-top: 8px; display: flex; flex-direction: column; gap: 8px;
+}
+.entrada-grid {
+  display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(240px, 0.9fr);
+  gap: 14px; align-items: start;
+}
+.entrada-suggest {
+  border: 1px solid var(--bd2); border-radius: 11px; background: #fff;
+  max-height: 220px; overflow-y: auto; margin-top: 6px;
+}
+.entrada-suggest button {
+  width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--bd);
+  background: transparent; padding: 8px 10px; display: flex; justify-content: space-between;
+  align-items: center; gap: 8px; font-size: 12.5px;
+}
+.entrada-suggest button:last-child { border-bottom: 0; }
+.entrada-suggest button:hover { background: #FFF5F7; }
+.forn-grid {
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  gap: 14px; align-items: start;
+}
+.flow-list { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+.flow-item {
+  padding: 9px 11px; border-radius: 10px; background: #FAF7F6;
+  border: 1px solid var(--bd); font-size: 12px;
+}
+.prazo-caixa-btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.prazo-caixa-btns button[aria-pressed="true"] {
+  background: var(--red); border-color: var(--red); color: #fff;
+}
+.pdv-pix-box {
+  border: 1.5px solid #228B5A; border-radius: 13px; padding: 12px 13px;
+  background: #EEF8F2; margin-top: 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.pdv-pix-chave {
+  font-size: 16px; font-weight: 800; color: #124A2E;
+  word-break: break-all; letter-spacing: -0.01em;
+}
+.pix-progress {
+  width: 100%; height: 8px; border-radius: 999px; background: #EAE2E0; overflow: hidden; margin-top: 6px;
+}
+.pix-progress > span {
+  display: block; height: 100%; background: var(--g); border-radius: 999px;
+}
+
+@media (max-width: 1080px) {
+  .fin-layout, .entrada-grid, .forn-grid { grid-template-columns: 1fr; }
+  .fin-agenda { position: static; }
+}
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @media print {
