@@ -26,7 +26,6 @@
     session: null,
     perfil: null,
     loading: true,
-    authMode: 'login', // login | signup
     authMsg: null,
 
     tab: 'dash', // dash | pdv | clientes | produtos | fin | rotas | wpp
@@ -80,11 +79,17 @@
     // Produtos state
     prodQuery: '',
     prodCat: 'TODOS',
-    prodFilter: 'TODOS', // TODOS | CONFERIR | BAIXO | ZERADO
+    prodFilter: 'TODOS', // TODOS | CONFERIR | BAIXO | ZERADO | MAIS_VENDIDOS
+    prodModo: 'grade',
+    prodFotos: true,
+    prodVendidos: {},
 
     // Financeiro state
-    finSubTab: 'receber', // receber | bancos | pagar | contas | stone
+    finSubTab: 'receber', // receber | bancos | pagar | contas | stone | vendas
     finPrazo: '30',
+    finVendasPrazo: '30',
+    finVendasDias: 30,
+    finVendas: { dados: [], carregando: false, erro: false },
     mostrarValores: false,
   };
 
@@ -270,40 +275,6 @@
   };
 
   // ---------- Auth & Data Loading ----------
-  async function ensurePerfil(user) {
-    const { data: existing } = await sb
-      .from('usuarios_painel')
-      .select('*')
-      .eq('cliente_id', TENANT_ID)
-      .eq('auth_user_id', user.id)
-      .maybeSingle();
-
-    if (existing) {
-      S.perfil = existing;
-      return;
-    }
-
-    const nome =
-      (user.user_metadata && user.user_metadata.nome) ||
-      (user.email ? user.email.split('@')[0] : 'Equipe CN');
-    const papel = 'vendedor';
-
-    const { data: inserted } = await sb
-      .from('usuarios_painel')
-      .insert({
-        cliente_id: TENANT_ID,
-        auth_user_id: user.id,
-        nome,
-        email: user.email || '',
-        papel,
-        ativo: false,
-      })
-      .select('*')
-      .single();
-
-    S.perfil = inserted || { nome, email: user.email, papel, ativo: false };
-  }
-
   async function loadAllData() {
     S.loading = true;
     render();
@@ -312,7 +283,7 @@
         .select('*').eq('cliente_id', TENANT_ID).eq('auth_user_id', S.session.user.id).maybeSingle();
       if (perfilError) throw perfilError;
       if (!S.session) return;
-      if (perfil) S.perfil = perfil;
+      S.perfil = perfil;
       if (!S.perfil?.ativo) return;
       const [
         empRes,
@@ -382,6 +353,8 @@
         const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
         S.pdvClientId = balcao?.id || '';
       }
+      if (isGestao() && S.tab === 'produtos') void carregarMaisVendidos();
+      if (isGestao() && S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
     } catch (err) {
       console.error(err);
       toast('Erro ao carregar dados do banco. Tente atualizar.');
@@ -395,14 +368,13 @@
     const { data } = await sb.auth.getSession();
     S.session = data.session;
     if (S.session && S.session.user) {
-      await ensurePerfil(S.session.user);
       await loadAllData();
     } else {
       S.loading = false;
       render();
     }
 
-    sb.auth.onAuthStateChange(async (_event, session) => {
+    sb.auth.onAuthStateChange((_event, session) => {
       const prevId = S.session?.user?.id;
       S.session = session;
       if (session?.user?.id !== prevId) {
@@ -410,10 +382,13 @@
         S.pdvRascunhos = [];
         S.pdvClientId = '';
         S.mostrarValores = false;
+        S.prodVendidos = {};
+        S.finVendas = { dados: [], carregando: false, erro: false };
       }
       if (session?.user && session.user.id !== prevId) {
-        await ensurePerfil(session.user);
-        await loadAllData();
+        setTimeout(() => {
+          if (S.session?.user?.id === session.user.id) void loadAllData();
+        }, 0);
       } else if (!session) {
         S.perfil = null;
         S.loading = false;
@@ -1709,7 +1684,9 @@
 
   function renderEquipe() {
     return `<section class="card">
-      <div class="chead"><h2 class="ctitle">Equipe e metas do dia</h2></div>
+      <div class="chead"><h2 class="ctitle">Equipe e metas do dia</h2>
+        ${isDono() ? '<button type="button" class="btn bp" id="btnNovoUsuario">+ Cadastrar usuário</button>' : ''}
+      </div>
       ${S.equipe.map((u) => {
         const atual = resumoVendedor(u);
         const proprio = u.auth_user_id === S.session.user.id;
@@ -1728,8 +1705,45 @@
     </section>`;
   }
 
+  function abrirCadastroUsuario() {
+    if (!isDono()) return;
+    openModal(`
+      <div class="chead"><h2 class="ctitle">Cadastrar usuário</h2>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <form id="frmNovoUsuario" class="usuario-form">
+        <label class="field">Nome<input class="inp" name="nome" maxlength="120" required /></label>
+        <label class="field">E-mail de acesso<input class="inp" name="email" type="email" maxlength="254" autocomplete="off" required /></label>
+        <label class="field">Perfil<select class="inp" name="papel">
+          <option value="vendedor">Vendedor</option><option value="gerente">Gerente</option><option value="dono">Dono</option>
+        </select></label>
+        <label class="field">Senha inicial<input class="inp" name="senha" type="password" minlength="12" maxlength="72" autocomplete="new-password" required /><span class="csub">Use pelo menos 12 caracteres.</span></label>
+        <button type="submit" class="btn bp">Criar acesso</button>
+      </form>`);
+    $('#frmNovoUsuario').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const botao = $('button[type=submit]', form);
+      botao.disabled = true;
+      const body = Object.fromEntries(new FormData(form));
+      try {
+        const { error } = await sb.functions.invoke('cadastrar-usuario-cn', { body });
+        if (error) {
+          const detalhe = await error.context?.json?.().catch(() => null);
+          throw new Error(detalhe?.erro || 'Não foi possível criar o acesso.');
+        }
+        form.reset();
+        closeModal();
+        toast('Usuário cadastrado e acesso liberado.');
+        await loadAllData();
+      } catch (err) {
+        toast(err.message);
+        botao.disabled = false;
+      }
+    });
+  }
+
   function renderAuth() {
-    const isLogin = S.authMode === 'login';
     return `
       <div class="auth-wrap">
         <div class="auth-card">
@@ -1738,34 +1752,22 @@
             <h1>Painel CN Variedades</h1>
             <p>Vendas, Clientes, Estoque (311 produtos reais) e Financeiro</p>
           </div>
-          <div class="auth-tabs">
-            <button type="button" class="${isLogin ? 'on' : ''}" data-auth-mode="login">Entrar</button>
-            <button type="button" class="${!isLogin ? 'on' : ''}" data-auth-mode="signup">Criar primeiro acesso</button>
-          </div>
           ${S.authMsg ? `<div class="auth-msg ${S.authMsg.kind}">${esc(S.authMsg.text)}</div>` : ''}
           <form id="frmAuth" style="display:flex;flex-direction:column;gap:11px">
-            ${
-              !isLogin
-                ? `<div class="field">
-                    <label>Seu nome</label>
-                    <input class="inp" id="auNome" required placeholder="Ex: Cayque, Leoneide, Andreza" />
-                  </div>`
-                : ''
-            }
             <div class="field">
               <label>E-mail</label>
               <input class="inp" id="auEmail" type="email" required placeholder="seu@email.com" autocomplete="email" />
             </div>
             <div class="field">
               <label>Senha</label>
-              <input class="inp" id="auPass" type="password" required minlength="6" placeholder="Mínimo 6 caracteres" autocomplete="${isLogin ? 'current-password' : 'new-password'}" />
+              <input class="inp" id="auPass" type="password" required autocomplete="current-password" />
             </div>
             <button type="submit" class="btn bp bblock" id="btnAuthSubmit" style="padding:10px">
-              ${isLogin ? 'Entrar no painel' : 'Criar conta e entrar'}
+              Entrar no painel
             </button>
           </form>
           <p style="font-size:11px;color:var(--mut);text-align:center">
-            Conectado com segurança ao banco <strong>tino-painel</strong> (Supabase).
+            O dono cadastra os acessos à equipe.
           </p>
         </div>
       </div>`;
@@ -2454,11 +2456,12 @@
 
   function getFilteredProdutos() {
     const q = S.prodQuery.trim().toLowerCase();
-    return S.produtos.filter((p) => {
+    const produtos = S.produtos.filter((p) => {
       if (S.prodCat !== 'TODOS' && p.categoria_nome !== S.prodCat) return false;
       if (S.prodFilter === 'CONFERIR' && !(p.conferir_obs || '').trim()) return false;
       if (S.prodFilter === 'BAIXO' && Number(p.estoque) > Number(p.estoque_minimo || 5)) return false;
       if (S.prodFilter === 'ZERADO' && Number(p.estoque) !== 0) return false;
+      if (S.prodFilter === 'MAIS_VENDIDOS' && !(S.prodVendidos[p.codigo] > 0)) return false;
       if (!q) return true;
       return (
         p.nome.toLowerCase().includes(q) ||
@@ -2466,6 +2469,28 @@
         p.categoria_nome.toLowerCase().includes(q)
       );
     });
+    if (S.prodFilter === 'MAIS_VENDIDOS') {
+      produtos.sort((a, b) => S.prodVendidos[b.codigo] - S.prodVendidos[a.codigo]);
+    } else if (S.prodFilter === 'BAIXO') {
+      produtos.sort((a, b) => Number(a.estoque) - Number(b.estoque));
+    }
+    return produtos;
+  }
+
+  let pedidoRanking = 0;
+  async function carregarMaisVendidos() {
+    const pedido = ++pedidoRanking;
+    const usuario = S.session?.user?.id;
+    const { data, error } = await sb.rpc('produtos_mais_vendidos_cn', {
+      p_empresa: S.empresaFilter === 'ALL' ? null : S.empresaFilter,
+    });
+    if (pedido !== pedidoRanking || usuario !== S.session?.user?.id) return;
+    if (error) {
+      if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') toast('Não foi possível carregar os mais vendidos.');
+      return;
+    }
+    S.prodVendidos = Object.fromEntries((data || []).map((p) => [p.codigo, Number(p.quantidade)]));
+    if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') render();
   }
 
   function renderProdutosGridHtml(list) {
@@ -2474,33 +2499,23 @@
           .slice(0, 120)
           .map(
             (p) => `
-          <div class="pcard" data-edit-prod="${p.id}">
-            <div class="pimg">
-              <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
-              <span class="ptag">${esc(p.codigo)}</span>
-              <span class="pst">
-                ${
-                  Number(p.estoque) === 0
-                    ? '<span class="bdg b-r">Zerado</span>'
-                    : p.conferir_obs
-                    ? '<span class="bdg b-a">Conferir</span>'
-                    : `<span class="bdg b-g">${fmtInt(p.estoque)}</span>`
-                }
-              </span>
-            </div>
-            <div class="pbody">
-              <div class="pcat">${esc(p.categoria_nome)}</div>
-              <div class="pname">${esc(p.nome)}</div>
-              <div class="pprice">${fmtMoney(p.preco)}</div>
-              <div class="csub">Mín. ${fmtMoney(p.preco_minimo || p.preco * 0.9)} · ${p.qtd_embalagem} ${esc(p.unidade || 'UN')}</div>
-            </div>
-          </div>`
+          <button type="button" class="pcard produto-card" data-edit-prod="${esc(p.id)}">
+            ${S.prodFotos && p.foto_url ? `<span class="pimg"><img src="${esc(p.foto_url)}" loading="lazy" alt="" /></span>` : ''}
+            <span class="pbody">
+              <span class="pcat">${esc(p.categoria_nome)} · Cód. ${esc(p.codigo)}</span>
+              <span class="pname">${esc(p.nome)}</span>
+              <span class="pprice">${fmtMoney(p.preco)}</span>
+              <span class="csub">Estoque ${fmtInt(p.estoque)} · Mínimo ${fmtInt(p.estoque_minimo || 5)}</span>
+              ${S.prodFilter === 'MAIS_VENDIDOS' ? `<span class="bdg b-g">${fmtInt(S.prodVendidos[p.codigo])} vendidos</span>` : ''}
+              ${S.prodFilter === 'BAIXO' ? '<span class="bdg b-a">Estoque no mínimo ou abaixo</span>' : ''}
+            </span>
+          </button>`
           )
           .join('')
       : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado nesse filtro.</div>';
 
     return `
-      <div class="pgrid">${cards}</div>
+      <div class="pgrid ${S.prodModo === 'lista' ? 'produtos-lista' : ''}">${cards}</div>
       ${
         list.length > 120
           ? `<p class="csub" style="margin-top:10px;text-align:center">Mostrando os primeiros 120 de ${list.length} itens. Use a busca ou escolha uma categoria para refinar.</p>`
@@ -2518,7 +2533,7 @@
         <div class="chead">
           <div>
             <div class="ctitle" id="prodCountLbl">Produtos e Estoque (${fmtInt(list.length)} exibidos de ${fmtInt(S.produtos.length)})</div>
-            <div class="csub">Fotos e preços reais importados do catálogo · Clique em qualquer item para editar</div>
+            <div class="csub">${S.prodFilter === 'MAIS_VENDIDOS' ? 'Quantidade vendida nos últimos 30 dias' : 'Toque em um produto para editar'}</div>
           </div>
           <button class="btn bp" id="btnNovoProd">+ Novo produto</button>
         </div>
@@ -2528,8 +2543,15 @@
           <div class="subtabs">
             <button class="${S.prodFilter === 'TODOS' ? 'on' : ''}" data-prod-f="TODOS">Todos (${S.produtos.length})</button>
             <button class="${S.prodFilter === 'CONFERIR' ? 'on' : ''}" data-prod-f="CONFERIR">A conferir (${aConferirCount})</button>
-            <button class="${S.prodFilter === 'BAIXO' ? 'on' : ''}" data-prod-f="BAIXO">Estoque baixo (${baixoCount})</button>
+            <button class="${S.prodFilter === 'MAIS_VENDIDOS' ? 'on' : ''}" data-prod-f="MAIS_VENDIDOS">Mais vendidos</button>
+            <button class="${S.prodFilter === 'BAIXO' ? 'on' : ''}" data-prod-f="BAIXO">Repor (${baixoCount})</button>
           </div>
+        </div>
+
+        <div class="fbar produto-visualizacao">
+          <button type="button" class="btn bs bsm" data-prod-modo="lista" aria-pressed="${S.prodModo === 'lista'}">Lista</button>
+          <button type="button" class="btn bs bsm" data-prod-modo="grade" aria-pressed="${S.prodModo === 'grade'}">Quadrantes</button>
+          <button type="button" class="btn bs bsm" id="btnProdFotos" aria-pressed="${S.prodFotos}">${S.prodFotos ? 'Com foto' : 'Sem foto'}</button>
         </div>
 
         <div class="chips" style="margin-bottom:12px">
@@ -2546,6 +2568,73 @@
           ${renderProdutosGridHtml(list)}
         </div>
       </div>`;
+  }
+
+  let pedidoVendasFinanceiro = 0;
+  async function carregarVendasFinanceiro() {
+    const pedido = ++pedidoVendasFinanceiro;
+    const usuario = S.session?.user?.id;
+    S.finVendas = { dados: [], carregando: true, erro: false };
+    render();
+    const { data, error } = await sb.rpc('vendas_periodo_cn', {
+      p_dias: S.finVendasDias,
+      p_empresa: S.empresaFilter === 'ALL' ? null : S.empresaFilter,
+    });
+    if (pedido !== pedidoVendasFinanceiro || usuario !== S.session?.user?.id) return;
+    S.finVendas = { dados: data || [], carregando: false, erro: Boolean(error) };
+    if (S.tab === 'fin' && S.finSubTab === 'vendas') render();
+  }
+
+  function renderVendasFinanceiro() {
+    const { dados, carregando, erro } = S.finVendas;
+    const dias = S.finVendasDias;
+    const porDia = new Map(dados.map((d) => [d.dia, d]));
+    const intervalo = Math.ceil(dias / 28);
+    const barras = [];
+    let pedidos = 0;
+    let total = 0;
+    for (let i = 0; i < dias; i += intervalo) {
+      const inicio = addDaysIso(i - dias + 1);
+      const fim = addDaysIso(Math.min(dias - 1, i + intervalo - 1) - dias + 1);
+      let valor = 0;
+      for (let j = i; j < Math.min(i + intervalo, dias); j++) {
+        const dia = porDia.get(addDaysIso(j - dias + 1));
+        valor += Number(dia?.valor || 0);
+        pedidos += Number(dia?.pedidos || 0);
+      }
+      total += valor;
+      barras.push({ inicio, fim, valor });
+    }
+    const maximo = Math.max(1, ...barras.map((b) => b.valor));
+    const legenda = (b) => b.inicio === b.fim ? fmtDateBr(b.inicio).slice(0, 5) : `${fmtDateBr(b.inicio).slice(0, 5)} a ${fmtDateBr(b.fim).slice(0, 5)}`;
+    return `
+      <section class="vendas-relatorio">
+        <div class="chead">
+          <h2 class="ctitle">Vendas no período</h2>
+          <div class="subtabs" aria-label="Período de vendas">
+            ${['7','15','30','outro'].map((p) => `<button type="button" class="${S.finVendasPrazo === p ? 'on' : ''}" data-vendas-prazo="${p}" aria-pressed="${S.finVendasPrazo === p}">${p === 'outro' ? 'Outro' : `${p} dias`}</button>`).join('')}
+          </div>
+        </div>
+        ${S.finVendasPrazo === 'outro' ? `<form id="frmVendasPrazo" class="fbar vendas-prazo-personalizado">
+          <label for="vendasQtdDias">Quantidade de dias</label><input id="vendasQtdDias" class="inp inp-sm" type="number" min="1" max="365" value="${dias}" required />
+          <button class="btn bs bsm">Aplicar</button></form>` : ''}
+        ${carregando ? '<p class="empty">Carregando vendas...</p>' : erro ? '<p class="empty">Não foi possível carregar as vendas. Atualize para tentar novamente.</p>' : `
+          <div class="vendas-placar">
+            <div><span>Vendas no período</span><strong>${fmtMoney(total)}</strong></div>
+            <div><span>Pedidos fechados</span><strong>${fmtInt(pedidos)}</strong></div>
+            <div><span>Valor médio por pedido</span><strong>${fmtMoney(pedidos ? total / pedidos : 0)}</strong></div>
+          </div>
+          ${pedidos ? `<div class="vendas-grafico" role="img" aria-label="Vendas de ${fmtDateBr(barras[0].inicio)} a ${fmtDateBr(barras.at(-1).fim)}">
+            ${barras.map((b, i) => `<div class="vendas-coluna" title="${legenda(b)} · ${fmtMoney(b.valor)}">
+              <div class="vendas-barra" style="--altura:${(b.valor / maximo * 100).toFixed(2)}%"></div>
+              <span>${barras.length <= 8 || i % Math.ceil(barras.length / 7) === 0 || i === barras.length - 1 ? fmtDateBr(b.inicio).slice(0, 5) : ''}</span>
+            </div>`).join('')}
+          </div>
+          <details class="cli-valores"><summary>Ver valores por ${intervalo === 1 ? 'dia' : 'intervalo'}</summary>
+            ${barras.filter((b) => b.valor > 0).map((b) => `<div class="lrow"><span>${legenda(b)}</span><strong>${fmtMoney(b.valor)}</strong></div>`).join('')}
+          </details>` : '<p class="empty">Nenhuma venda fechada neste período.</p>'}
+        `}
+      </section>`;
   }
 
   function renderFin() {
@@ -2621,6 +2710,8 @@
                 .join('')
             : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'
         }`;
+    } else if (S.finSubTab === 'vendas') {
+      body = renderVendasFinanceiro();
     } else if (S.finSubTab === 'stone') {
       body = `
         <div class="fin-conexao">
@@ -2671,12 +2762,12 @@
     }
 
     return `
-      <section class="dash-resumo">
+      ${['contas', 'stone', 'vendas'].includes(S.finSubTab) ? '' : `<section class="dash-resumo">
         <div class="chead">
           <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : 'Resumo financeiro'}</h2>
           ${renderValoresToggle()}
         </div>
-      ${['receber', 'contas', 'stone'].includes(S.finSubTab) ? '' : `
+      ${S.finSubTab === 'receber' ? '' : `
       <div class="kgrid">
         <div class="kcard">
           <div class="klbl">A receber (A prazo)</div>
@@ -2698,7 +2789,7 @@
           <div class="kmeta">Recebido + a receber − a pagar</div>
         </div>
       </div>`}
-      </section>
+      </section>`}
 
       <div class="card">
         <div class="chead">
@@ -2708,6 +2799,7 @@
             <button class="${S.finSubTab === 'pagar' ? 'on' : ''}" data-fin-sub="pagar">Contas a pagar (${S.contasPagar.length})</button>
             <button class="${S.finSubTab === 'contas' ? 'on' : ''}" data-fin-sub="contas">Contas conectadas</button>
             <button class="${S.finSubTab === 'stone' ? 'on' : ''}" data-fin-sub="stone">Stone</button>
+            <button class="${S.finSubTab === 'vendas' ? 'on' : ''}" data-fin-sub="vendas">Vendas</button>
           </div>
         </div>
         ${body}
@@ -2970,14 +3062,6 @@
   }
 
   function bindAuthEvents() {
-    document.querySelectorAll('[data-auth-mode]').forEach((b) => {
-      b.addEventListener('click', () => {
-        S.authMode = b.dataset.authMode;
-        S.authMsg = null;
-        render();
-      });
-    });
-
     $('#frmAuth')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#btnAuthSubmit');
@@ -2987,29 +3071,9 @@
 
       const email = $('#auEmail').value.trim();
       const password = $('#auPass').value;
-      const nome = $('#auNome')?.value.trim() || '';
-
       try {
-        if (S.authMode === 'login') {
-          const { error } = await sb.auth.signInWithPassword({ email, password });
-          if (error) throw error;
-        } else {
-          const { data, error } = await sb.auth.signUp({
-            email,
-            password,
-            options: { data: { nome } },
-          });
-          if (error) throw error;
-          if (!data.session) {
-            S.authMsg = {
-              kind: 'ok',
-              text: 'Conta criada! Confira seu e-mail para confirmar o cadastro e depois clique em Entrar.',
-            };
-            S.authMode = 'login';
-            render();
-            return;
-          }
-        }
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
       } catch (err) {
         let msg = err.message || 'Erro na autenticação.';
         if (msg.includes('Invalid login')) msg = 'E-mail ou senha incorretos.';
@@ -3029,6 +3093,8 @@
         if (S.tab !== 'clientes') S.selectedClientId = null;
         if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
         render();
+        if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
+        if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
       });
     });
     $('#btnMostrarValores')?.addEventListener('click', () => {
@@ -3038,7 +3104,10 @@
 
     $('#selEmpresa')?.addEventListener('change', (e) => {
       S.empresaFilter = e.target.value;
+      S.prodVendidos = {};
       render();
+      if (S.tab === 'produtos') void carregarMaisVendidos();
+      if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
     });
 
     const doSync = () => {
@@ -3054,6 +3123,7 @@
     };
     $('#btnLogout')?.addEventListener('click', doLogout);
     $('#btnLogoutMob')?.addEventListener('click', doLogout);
+    $('#btnNovoUsuario')?.addEventListener('click', abrirCadastroUsuario);
     document.querySelectorAll('[data-editar-perfil]').forEach((form) => {
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -3439,7 +3509,19 @@
       b.addEventListener('click', () => {
         S.prodFilter = b.dataset.prodF;
         render();
+        if (S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
       });
+    });
+    document.querySelectorAll('[data-prod-modo]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.prodModo = b.dataset.prodModo;
+        render();
+        $(`[data-prod-modo="${S.prodModo}"]`)?.focus();
+      });
+    });
+    $('#btnProdFotos')?.addEventListener('click', () => {
+      S.prodFotos = !S.prodFotos;
+      render({ id: 'btnProdFotos' });
     });
     $('#btnNovoProd')?.addEventListener('click', () => openProductModal(null));
 
@@ -3447,8 +3529,27 @@
     document.querySelectorAll('[data-fin-sub]').forEach((b) => {
       b.addEventListener('click', () => {
         S.finSubTab = b.dataset.finSub;
-        render();
+        if (S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+        else render();
       });
+    });
+    document.querySelectorAll('[data-vendas-prazo]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.finVendasPrazo = b.dataset.vendasPrazo;
+        if (S.finVendasPrazo === 'outro') {
+          render({ id: 'vendasQtdDias' });
+          return;
+        }
+        S.finVendasDias = Number(S.finVendasPrazo);
+        void carregarVendasFinanceiro();
+      });
+    });
+    $('#frmVendasPrazo')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const dias = Number($('#vendasQtdDias').value);
+      if (!Number.isInteger(dias) || dias < 1 || dias > 365) return;
+      S.finVendasDias = dias;
+      void carregarVendasFinanceiro();
     });
     document.querySelectorAll('[data-fin-prazo]').forEach((b) => {
       b.addEventListener('click', () => {

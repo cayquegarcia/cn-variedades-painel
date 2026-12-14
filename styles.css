@@ -338,6 +338,44 @@ a { color: inherit; }
 .receber-filtro[aria-pressed="true"] { color: var(--burg); background: var(--rbg); border-color: var(--red); }
 .receber-nota { margin: 9px 0 4px; }
 .stone-resumo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.usuario-form { display: grid; gap: 12px; }
+.produto-visualizacao { margin: 0 0 12px; }
+.produto-visualizacao [aria-pressed="true"] { background: var(--rbg); color: var(--burg); border-color: var(--red); }
+.produto-card { display: block; text-align: left; width: 100%; }
+.produto-card .pimg, .produto-card .pbody, .produto-card .pcat, .produto-card .pname,
+.produto-card .pprice, .produto-card .csub { display: block; }
+.produto-card .bdg { margin-top: 6px; }
+.produtos-lista { grid-template-columns: 1fr; }
+.produtos-lista .produto-card { display: flex; gap: 10px; align-items: center; }
+.produtos-lista .pimg { flex: 0 0 68px; height: 68px; aspect-ratio: auto; }
+.produtos-lista .pbody { flex: 1 1 auto; }
+.vendas-placar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 13px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, var(--burg-d), var(--burg));
+  color: #fff;
+}
+.vendas-placar span { display: block; font-size: 11px; opacity: .9; }
+.vendas-placar strong { display: block; font-family: var(--disp); font-size: clamp(13px, 2.6vw, 25px); }
+.vendas-prazo-personalizado { margin-bottom: 10px; }
+.vendas-prazo-personalizado input { width: 85px; }
+.vendas-grafico { display: flex; align-items: stretch; gap: clamp(3px, 1vw, 11px); padding: 18px 0 2px; }
+.vendas-coluna {
+  display: grid;
+  grid-template-rows: minmax(0, 148px) 24px;
+  align-items: end;
+  text-align: center;
+  flex: 1;
+  min-width: 0;
+  font-size: 9px;
+  color: var(--mut);
+  background: repeating-linear-gradient(to top, transparent 0 35px, var(--bd) 36px 37px);
+}
+.vendas-coluna span { align-self: stretch; background: #fff; padding-top: 5px; white-space: nowrap; }
+.vendas-barra { height: max(3px, var(--altura)); border-radius: 5px 5px 1px 1px; background: linear-gradient(#d34c67, var(--burg)); }
 .fin-conexao {
   display: flex;
   align-items: center;
