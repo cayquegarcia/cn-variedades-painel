@@ -1496,6 +1496,32 @@
       .slice(0, 6);
 
     return `
+      <section class="dash-shortcuts" aria-labelledby="dashShortcutsTitle">
+        <h2 id="dashShortcutsTitle">Atalhos rápidos</h2>
+        <div class="dash-shortcut-grid">
+          <button type="button" class="dash-shortcut dash-shortcut-sale" data-go-tab="pdv">
+            <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.pdv}</span>
+            <span class="dash-shortcut-label">Nova venda</span>
+            <span class="dash-shortcut-detail">Abrir PDV</span>
+          </button>
+          <button type="button" class="dash-shortcut dash-shortcut-client" id="btnDashNovoCli">
+            <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.clientes}</span>
+            <span class="dash-shortcut-label">Novo cliente</span>
+            <span class="dash-shortcut-detail">Cadastro por CPF ou CNPJ</span>
+          </button>
+          <button type="button" class="dash-shortcut dash-shortcut-stock" id="btnDashConferir">
+            <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.produtos}</span>
+            <span class="dash-shortcut-label">Revisar estoque</span>
+            <span class="dash-shortcut-detail">${aConferir} a conferir</span>
+          </button>
+          <button type="button" class="dash-shortcut dash-shortcut-fin" data-go-tab="fin">
+            <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.fin}</span>
+            <span class="dash-shortcut-label">Financeiro</span>
+            <span class="dash-shortcut-detail">Recebimentos e contas</span>
+          </button>
+        </div>
+      </section>
+
       <div class="kgrid">
         <div class="kcard">
           <div class="klbl">Vendas hoje</div>
@@ -1510,27 +1536,12 @@
         <div class="kcard">
           <div class="klbl">Recebido (Caixa + Bancos)</div>
           <div class="kval" style="color:var(--g)">${fmtMoney(caixaTotal)}</div>
-          <div class="kmeta">${S.pagamentos.length} baixas em banco registradas</div>
+          <div class="kmeta">${S.pagamentos.length} recebimentos registrados</div>
         </div>
         <div class="kcard">
           <div class="klbl">Produtos no catálogo</div>
           <div class="kval">${fmtInt(S.produtos.length)}</div>
           <div class="kmeta"><span class="bdg b-a">${aConferir} a conferir</span> · ${S.categorias.length} categorias</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="chead">
-          <div>
-            <div class="ctitle">Atalhos rápidos</div>
-            <div class="csub">Comece uma venda, cadastre cliente por CPF/CNPJ ou revise o estoque</div>
-          </div>
-        </div>
-        <div class="fbar">
-          <button class="btn bp" data-go-tab="pdv">+ Nova venda (PDV)</button>
-          <button class="btn bs" id="btnDashNovoCli">+ Novo cliente (CPF/CNPJ)</button>
-          <button class="btn bs" id="btnDashConferir">Revisar ${aConferir} itens a conferir</button>
-          <button class="btn bs" data-go-tab="fin">Ver entradas por banco</button>
         </div>
       </div>
 
