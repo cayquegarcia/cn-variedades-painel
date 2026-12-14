@@ -57,6 +57,10 @@
     pdvEntrega: 'Retira no balcão',
     pdvOverrideBy: '',
     pdvBusy: false,
+    pdvStep: 'itens', // itens | pagar
+    pdvPick: 0,
+    pdvLast: null, // { codigo, nome, foto_url, preco, added, canUndo }
+    pdvWantFocus: false,
 
     // Clientes state
     cliQuery: '',
@@ -169,10 +173,17 @@
   }
 
   $('#modalBg').addEventListener('click', (e) => {
-    if (e.target.id === 'modalBg') closeModal();
+    if (e.target.id === 'modalBg') {
+      closeModal();
+      focusPdvSearchSoon();
+    }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeModal();
+    if (e.key !== 'Escape') return;
+    const bg = $('#modalBg');
+    if (!bg.classList.contains('open')) return;
+    closeModal();
+    focusPdvSearchSoon();
   });
 
   function getPrazoDiasAtual() {
@@ -1066,6 +1077,79 @@
     });
   }
 
+  // ---------- PDV search (nome aproximado, sem acento, palavras fora de ordem) ----------
+  function foldText(v) {
+    return String(v ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
+
+  function parseQuickAdd(raw) {
+    const m = String(raw ?? '').trim().match(/^(\d+)\s*[*xX×]\s*(.+)$/);
+    if (!m) return null;
+    const qty = Math.max(1, parseInt(m[1], 10) || 1);
+    const rest = m[2].trim();
+    if (!rest) return null;
+    return { qty, rest };
+  }
+
+  function scoreProduto(p, raw) {
+    const q = foldText(raw).trim();
+    if (!q) return 0;
+    const nome = foldText(p.nome);
+    const cod = foldText(p.codigo);
+    const cat = foldText(p.categoria_nome);
+    const blob = `${cod} ${nome} ${cat}`;
+    const compact = blob.replace(/[^a-z0-9]/g, '');
+    if (cod === q) return 1000;
+    if (cod.startsWith(q)) return 820;
+    if (nome === q) return 780;
+    if (nome.startsWith(q)) return 700;
+    const words = q.split(/\s+/).filter(Boolean);
+    const wordHits = (w) => {
+      const plain = w.replace(/[^a-z0-9]/g, '');
+      return blob.includes(w) || (plain.length > 0 && compact.includes(plain));
+    };
+    if (!words.length || !words.every(wordHits)) return 0;
+    let score = 420;
+    if (nome.includes(q)) score += 80;
+    words.forEach((w) => {
+      if (nome.startsWith(w)) score += 36;
+      else if (nome.includes(w)) score += 12;
+      if (cod.includes(w)) score += 24;
+    });
+    return score;
+  }
+
+  function rankProdutos(raw, limit = 8) {
+    const q = String(raw ?? '').trim();
+    if (!q) return [];
+    return S.produtos
+      .map((p) => ({ p, s: scoreProduto(p, q) }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s || String(a.p.nome).localeCompare(String(b.p.nome), 'pt'))
+      .slice(0, limit)
+      .map((x) => x.p);
+  }
+
+  function pdvTotals() {
+    const cli = S.clientes.find((c) => c.id === S.pdvClientId);
+    const subtotal = S.pdvCart.reduce((s, it) => s + it.preco * it.qtd, 0);
+    const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
+    const descVal = subtotal * (descPct / 100);
+    const total = Math.max(0, subtotal - descVal);
+    const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
+    const descBlocked = S.pdvCart.length > 0 && descPct > maxDesc;
+    const creditBlocked =
+      S.pdvForma === 'A prazo' &&
+      cli &&
+      (cli.bloqueado ||
+        Number(cli.valor_vencido) > 0 ||
+        Number(cli.valor_usado) + total > Number(cli.limite_credito));
+    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, creditBlocked, needsOverride: descBlocked || creditBlocked };
+  }
+
   // ---------- PDV Actions ----------
   function addToCart(codigo, qty = 1, { replace = false } = {}) {
     const prod = S.produtos.find((p) => p.codigo === codigo);
@@ -1085,7 +1169,31 @@
         foto_url: prod.foto_url,
       });
     }
-    render();
+    S.pdvLast = {
+      codigo: prod.codigo,
+      nome: prod.nome,
+      foto_url: prod.foto_url,
+      preco: Number(prod.preco),
+      added: qtd,
+      canUndo: !replace,
+    };
+    S.pdvQuery = '';
+    S.pdvPick = 0;
+    S.pdvStep = 'itens';
+    render({ id: 'pdvSearch', pos: 0 });
+  }
+
+  function undoLastAdd() {
+    const last = S.pdvLast;
+    if (!last?.canUndo) return;
+    const it = S.pdvCart.find((x) => x.codigo === last.codigo);
+    if (it) {
+      it.qtd -= last.added || 0;
+      if (it.qtd <= 0) S.pdvCart = S.pdvCart.filter((x) => x.codigo !== last.codigo);
+    }
+    S.pdvLast = null;
+    toast('Último item desfeito.');
+    render({ id: 'pdvSearch', pos: 0 });
   }
 
   function openAddQtyModal(codigo, { editMode = false } = {}) {
@@ -1094,15 +1202,15 @@
     const existing = S.pdvCart.find((x) => x.codigo === codigo);
     const empPdv = getEmpresaPdv();
     const isAtacado = !isFariasEmpresa(empPdv);
-    const initialQty = editMode && existing ? existing.qtd : isAtacado ? 6 : 1;
+    const initialQty = editMode && existing ? existing.qtd : isAtacado ? '' : 1;
     const preco = Number(prod.preco || 0);
     const estoque = Number(prod.estoque || 0);
 
     openModal(`
       <div class="chead">
         <div>
-          <div class="ctitle">${editMode ? 'Alterar quantidade no pedido' : 'Informar quantidade · Atacado'}</div>
-          <div class="csub">Digite a quantidade ou toque nos atalhos de lote e pressione Enter</div>
+          <div class="ctitle">${editMode ? 'Alterar quantidade no pedido' : 'Quantas peças?'}</div>
+          <div class="csub">Digite o número e aperte Enter. A busca já volta pronta para o próximo produto.</div>
         </div>
         <button class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
@@ -1145,7 +1253,7 @@
 
         <div>
           <div class="klbl" style="margin-bottom:6px">Atalhos rápidos de atacado (define a quantidade)</div>
-          <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:6px">
             ${[1, 6, 12, 24, 50, 100]
               .map(
                 (n) =>
@@ -1294,6 +1402,10 @@
       S.pdvCart = [];
       S.pdvDescPct = 0;
       S.pdvOverrideBy = '';
+      S.pdvLast = null;
+      S.pdvQuery = '';
+      S.pdvPick = 0;
+      S.pdvStep = 'itens';
       toast(`Venda ${data.numero_pedido} fechada! Estoque atualizado.`);
       await loadAllData();
       if (data?.id) openReceiptModal(data.id);
@@ -1474,47 +1586,19 @@
       </div>`;
   }
 
-  function renderPdvProductsHtml() {
-    const q = S.pdvQuery.trim().toLowerCase();
-    const filtered = S.produtos
-      .filter((p) => {
-        if (S.pdvCat !== 'TODOS' && p.categoria_nome !== S.pdvCat) return false;
-        if (!q) return true;
-        return (
-          p.nome.toLowerCase().includes(q) ||
-          p.codigo.toLowerCase().includes(q) ||
-          p.categoria_nome.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 60);
-
-    return filtered.length
-      ? filtered
-          .map(
-            (p) => `
-          <div class="mcard" data-add-cart="${esc(p.codigo)}">
-            <img src="${esc(p.foto_url)}" loading="lazy" alt="" />
-            <div style="font-size:9.5px;color:var(--mut);font-weight:700">Cód. ${esc(p.codigo)} · Est. ${fmtInt(p.estoque)}</div>
-            <div style="font-size:11px;font-weight:600;line-height:1.25;min-height:28px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(p.nome)}</div>
-            <div style="font-family:var(--disp);font-weight:800;font-size:13.5px;color:var(--red)">${fmtMoney(p.preco)}</div>
-          </div>`
-          )
-          .join('')
-      : '<div class="empty" style="grid-column:1/-1">Nenhum produto encontrado para essa busca.</div>';
-  }
-
   function renderPdvCliResultsHtml() {
-    const q = S.pdvCliQuery.trim().toLowerCase();
-    const qDigits = onlyDigits(q);
+    const rawQ = S.pdvCliQuery.trim();
+    const q = foldText(rawQ);
+    const qDigits = onlyDigits(rawQ);
     const list = S.clientes
       .filter((c) => {
         if (!q) return true;
         return (
-          c.nome.toLowerCase().includes(q) ||
-          (c.razao_social || '').toLowerCase().includes(q) ||
+          foldText(c.nome).includes(q) ||
+          foldText(c.razao_social).includes(q) ||
           (c.cpf_cnpj || '').toLowerCase().includes(q) ||
           (qDigits && onlyDigits(c.cpf_cnpj || '').includes(qDigits)) ||
-          (c.cidade || '').toLowerCase().includes(q) ||
+          foldText(c.cidade).includes(q) ||
           (c.whatsapp || '').toLowerCase().includes(q)
         );
       })
@@ -1538,206 +1622,270 @@
       .join('');
   }
 
-  function renderPdv() {
+  function renderPdvSuggestHtml() {
+    const quick = parseQuickAdd(S.pdvQuery);
+    const term = quick ? quick.rest : S.pdvQuery.trim();
+    const hits = rankProdutos(term, 8);
+    if (!hits.length) {
+      return '<div class="pdv-empty-hit">Nenhum produto com esse nome ou código.</div>';
+    }
+    if (S.pdvPick < 0 || S.pdvPick >= hits.length) S.pdvPick = 0;
+    return hits
+      .map((p, i) => {
+        return `
+          <button type="button" class="pdv-hit ${i === S.pdvPick ? 'on' : ''}" data-pdv-hit="${esc(p.codigo)}" data-pdv-idx="${i}">
+            ${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="" />` : '<div class="pdv-nophoto"></div>'}
+            <div class="pdv-hit-main">
+              <div class="pdv-hit-name">${esc(p.nome)}</div>
+              <div class="csub">Cód. ${esc(p.codigo)} · Estoque ${fmtInt(p.estoque)}${quick ? ' · lança ' + quick.qty + ' un.' : ''}</div>
+            </div>
+            <div class="pdv-hit-price">${fmtMoney(p.preco)}</div>
+          </button>`;
+      })
+      .join('');
+  }
+
+  function renderPdvClientBlock() {
+    const cli = S.clientes.find((c) => c.id === S.pdvClientId);
+    const sem = getSemaforo(cli);
+    return `
+      <div class="pdv-cli">
+        <div style="min-width:0">
+          <div class="klbl">Cliente</div>
+          <div class="pdv-cli-name">${esc(cli ? cli.nome : 'Consumidor final')}</div>
+        </div>
+        <div class="fbar">
+          <span class="bdg ${sem.bdg}">${esc(sem.label)}</span>
+          <button type="button" class="btn bs bsm" id="btnTogglePdvCli">${S.pdvCliOpen ? 'Fechar' : 'Trocar'}</button>
+          <button type="button" class="btn bg bsm" id="btnPdvNovoCli">Novo</button>
+        </div>
+      </div>
+      <div id="pdvCliBox" style="display:${S.pdvCliOpen ? 'block' : 'none'}">
+        <input
+          class="inp"
+          id="pdvCliSearch"
+          type="search"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="Nome, CPF ou cidade"
+          value="${esc(S.pdvCliQuery)}"
+        />
+        <div id="pdvCliResults" class="cli-picker-list">${renderPdvCliResultsHtml()}</div>
+      </div>`;
+  }
+
+  function renderPdvLastHtml() {
+    const last = S.pdvLast;
+    if (!last) return '';
+    return `
+      <div class="pdv-last">
+        ${last.foto_url ? `<img src="${esc(last.foto_url)}" alt="" />` : '<div class="pdv-nophoto"></div>'}
+        <div style="min-width:0;flex:1">
+          <div class="klbl">Último item · pronto para o próximo</div>
+          <div class="pdv-last-name">${esc(last.nome)}</div>
+          <div class="csub">${fmtInt(last.added)} un. agora · ${fmtMoney(last.preco)} cada</div>
+        </div>
+        ${last.canUndo ? '<button type="button" class="btn bs bsm" id="btnUndoLast">Desfazer</button>' : ''}
+      </div>`;
+  }
+
+  function renderPdvTicketHtml(total) {
+    const n = S.pdvCart.reduce((s, it) => s + it.qtd, 0);
+    return `
+      <div class="cart pdv-ticket">
+        <div>
+          <div class="klbl">Pedido · ${fmtInt(n)} ${n === 1 ? 'peça' : 'peças'}</div>
+          ${
+            S.pdvCart.length
+              ? S.pdvCart.map(
+                  (it) => `
+                <div class="pdv-line">
+                  <button type="button" class="pdv-qbtn" data-qty-edit="${esc(it.codigo)}" title="Mudar quantidade">${it.qtd}</button>
+                  <div class="pdv-line-main">
+                    <div class="pdv-line-name">${esc(it.nome)}</div>
+                    <div class="csub">${fmtMoney(it.preco)}</div>
+                  </div>
+                  <div class="pdv-line-sub">${fmtMoney(it.preco * it.qtd)}</div>
+                  <button type="button" class="pdv-x" data-qty-remove="${esc(it.codigo)}" title="Tirar item">×</button>
+                </div>`
+                ).join('')
+              : '<div class="csub" style="padding:10px 0">Nenhum item ainda.</div>'
+          }
+        </div>
+        <div class="pdv-total">
+          <span class="klbl">Total</span>
+          <span>${fmtMoney(total)}</span>
+        </div>
+        <button type="button" class="btn bp bblock" id="btnIrPagamento" ${S.pdvCart.length ? '' : 'disabled'}>
+          Ir para pagamento
+        </button>
+      </div>`;
+  }
+
+  function renderPdvPayHtml() {
     const empPdv = getEmpresaPdv();
     const isFarias = isFariasEmpresa(empPdv);
     const formasPdv = isFarias ? FORMAS_PAG_FARIAS : FORMAS_PAG_CN;
-    const cli = S.clientes.find((c) => c.id === S.pdvClientId);
-    const sem = getSemaforo(cli);
-    const subtotal = S.pdvCart.reduce((s, it) => s + it.preco * it.qtd, 0);
-    const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
-    const descVal = subtotal * (descPct / 100);
-    const total = Math.max(0, subtotal - descVal);
-
-    const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
-    const descBlocked = S.pdvCart.length > 0 && descPct > maxDesc;
-    const creditBlocked =
-      S.pdvForma === 'A prazo' &&
-      cli &&
-      (cli.bloqueado ||
-        Number(cli.valor_vencido) > 0 ||
-        Number(cli.valor_usado) + total > Number(cli.limite_credito));
-    const needsOverride = descBlocked || creditBlocked;
+    const t = pdvTotals();
     const prazoDias = getPrazoDiasAtual();
-
     return `
-      <div class="pdvgrid">
-        <div class="card">
-          <div class="chead">
-            <div>
-              <div class="ctitle">1. Escolha os produtos (${fmtInt(S.produtos.length)} no banco)</div>
-              <div class="csub">${isFarias ? 'Toque para adicionar 1 un. (clique na qtd do carrinho para alterar)' : 'Modo Atacado: toque no produto ou aperte Enter na busca para informar a quantidade'}</div>
-            </div>
+      <div class="card pdv-pay">
+        <div class="chead">
+          <div>
+            <div class="ctitle">Pagamento</div>
+            <div class="csub">${S.pdvCart.length} ${S.pdvCart.length === 1 ? 'item' : 'itens'} neste pedido</div>
           </div>
-          <div class="fbar" style="margin-bottom:9px">
-            <input class="inp" id="pdvSearch" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Buscar por nome ou código (ex: panela, 1808, manta)..." value="${esc(S.pdvQuery)}" />
+          <button type="button" class="btn bs" id="btnVoltarItens">Voltar aos produtos</button>
+        </div>
+
+        ${renderPdvClientBlock()}
+
+        <div>
+          <div class="klbl" style="margin-bottom:5px">Empresa da nota</div>
+          <div class="pdv-emp">
+            ${S.empresas
+              .map((e) => {
+                const active = e.id === empPdv.id;
+                const farias = isFariasEmpresa(e);
+                return `<button type="button" class="pbtn ${active ? 'on' : ''}" data-pdv-emp="${e.id}">
+                  <div style="font-weight:700;font-size:12px">${esc(e.nome_fantasia)}</div>
+                  <div style="font-size:10px;opacity:.85">${farias ? 'Varejo' : 'Atacado'}</div>
+                </button>`;
+              })
+              .join('')}
           </div>
-          <div class="chips" style="margin-bottom:10px">
-            <button class="chip ${S.pdvCat === 'TODOS' ? 'on' : ''}" data-pdv-cat="TODOS">Todos</button>
-            ${S.categorias
+        </div>
+
+        <div>
+          ${S.pdvCart
+            .map(
+              (it) => `
+            <div class="lrow" style="padding:6px 0">
+              <div style="min-width:0">
+                <div style="font-weight:650">${it.qtd}× ${esc(it.nome)}</div>
+                <div class="csub">${fmtMoney(it.preco)} cada</div>
+              </div>
+              <strong>${fmtMoney(it.preco * it.qtd)}</strong>
+            </div>`
+            )
+            .join('')}
+        </div>
+
+        <div>
+          <div class="klbl" style="margin-bottom:5px">Forma de pagamento · ${isFarias ? 'Farias' : 'CN Variedades'}</div>
+          <div class="pgridpay">
+            ${formasPdv
               .map(
-                (c) =>
-                  `<button class="chip ${S.pdvCat === c.nome ? 'on' : ''}" data-pdv-cat="${esc(c.nome)}">${esc(c.nome)}</button>`
+                (f) =>
+                  `<button type="button" class="pbtn ${S.pdvForma === f ? 'on' : ''}" data-pdv-forma="${esc(f)}">${esc(f)}</button>`
               )
               .join('')}
           </div>
-          <div class="pdvlist" id="pdvListWrap">
-            ${renderPdvProductsHtml()}
-          </div>
-        </div>
-
-        <div class="cart">
-          <div>
-            <div class="klbl" style="margin-bottom:5px">Empresa da venda (CNPJ)</div>
-            <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px">
-              ${S.empresas
-                .map((e) => {
-                  const active = e.id === empPdv.id;
-                  const farias = isFariasEmpresa(e);
-                  return `<button type="button" class="pbtn ${active ? 'on' : ''}" data-pdv-emp="${e.id}" style="padding:7px 6px;text-align:left">
-                    <div style="font-weight:700;font-size:11.5px">${esc(e.nome_fantasia)}</div>
-                    <div style="font-size:9.5px;opacity:.85">${farias ? 'Varejo · Crédito e Pix' : 'Principal · Prazo e Stone'}</div>
-                  </button>`;
-                })
-                .join('')}
-            </div>
-          </div>
-
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid var(--bd);padding-top:9px">
-            <div class="ctitle">2. Cliente e Pagamento</div>
-            <button class="btn bg bsm" id="btnPdvNovoCli">+ Novo cliente</button>
-          </div>
-
-          <div>
-            <div style="display:flex;gap:6px;align-items:center">
-              <input
-                class="inp"
-                id="pdvCliSearch"
-                type="search"
-                autocomplete="off"
-                autocorrect="off"
-                spellcheck="false"
-                placeholder="Procurar cliente por nome, CPF ou cidade..."
-                value="${esc(S.pdvCliQuery)}"
-              />
-              <button type="button" class="btn bs bsm" id="btnTogglePdvCli" style="height:38px">
-                ${S.pdvCliOpen ? 'Fechar' : 'Lista'}
-              </button>
-            </div>
-            <div id="pdvCliResults" class="cli-picker-list" style="display:${S.pdvCliOpen || S.pdvCliQuery.trim() ? 'flex' : 'none'}">
-              ${renderPdvCliResultsHtml()}
-            </div>
-          </div>
-
-          <div class="sem ${sem.cls}">
-            <div>
-              <div style="font-weight:700">${esc(cli ? cli.nome : 'Consumidor Final')} · ${esc(sem.label)}</div>
-              <div style="font-size:10.5px;opacity:.9">${esc(sem.desc)}</div>
-            </div>
-          </div>
-
-          <div style="border-top:1px solid var(--bd);padding-top:9px">
-            <div class="klbl" style="margin-bottom:5px">Itens no pedido (${S.pdvCart.length})</div>
-            ${
-              S.pdvCart.length
-                ? S.pdvCart
-                    .map(
-                      (it) => `
-                  <div class="lrow" style="padding:6px 0">
-                    <div style="min-width:0;flex:1">
-                      <div style="font-size:11.5px;font-weight:600">${esc(it.nome)}</div>
-                      <div class="csub">${fmtMoney(it.preco)} un. · Sub ${fmtMoney(it.preco * it.qtd)}</div>
-                    </div>
-                    <div class="qty">
-                      <button type="button" data-qty-dec="${esc(it.codigo)}">−</button>
-                      <button type="button" data-qty-edit="${esc(it.codigo)}" title="Clique para digitar quantidade" style="min-width:32px;padding:0 6px;width:auto;font-weight:800;color:var(--burg)">${it.qtd}</button>
-                      <button type="button" data-qty-inc="${esc(it.codigo)}">+</button>
-                    </div>
-                  </div>`
-                    )
-                    .join('')
-                : '<div class="csub" style="padding:8px 0">Toque nos produtos ao lado para montar o pedido.</div>'
-            }
-          </div>
-
-          <div style="border-top:1px solid var(--bd);padding-top:9px">
-            <div class="klbl" style="margin-bottom:5px">Forma de pagamento · ${isFarias ? 'Farias (Varejo)' : 'CN Variedades (Stone / Prazo)'}</div>
-            <div class="pgridpay">
-              ${formasPdv.map(
-                (f) =>
-                  `<button type="button" class="pbtn ${S.pdvForma === f ? 'on' : ''}" data-pdv-forma="${esc(f)}">${esc(f)}</button>`
-              ).join('')}
-            </div>
-
-            ${
-              S.pdvForma === 'A prazo'
-                ? `<div class="prazo-box" style="margin-top:8px">
-                    <div style="display:flex;justify-content:space-between;align-items:center">
-                      <span class="klbl" style="color:var(--burg)">Prazo para cliente a prazo</span>
-                      <span class="bdg b-o">Venc.: ${fmtDateBr(addDaysIso(prazoDias))}</span>
-                    </div>
-                    <div class="prazo-pills">
-                      ${PRAZOS_PADRAO.map(
-                        (d) =>
-                          `<button type="button" class="pbtn ${S.pdvPrazoMode === String(d) ? 'on' : ''}" data-prazo-mode="${d}">${d} dias</button>`
-                      ).join('')}
-                      <button type="button" class="pbtn ${S.pdvPrazoMode === 'custom' ? 'on' : ''}" data-prazo-mode="custom">Custom.</button>
-                    </div>
-                    ${
-                      S.pdvPrazoMode === 'custom'
-                        ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
-                            <span style="font-size:11px;font-weight:600">Dias:</span>
-                            <input class="inp inp-sm" id="pdvPrazoCustomInp" type="number" min="1" max="365" value="${S.pdvPrazoCustom}" style="width:90px" />
-                            <span class="csub">→ vence em ${fmtDateBr(addDaysIso(prazoDias))}</span>
-                          </div>`
-                        : ''
-                    }
-                  </div>`
-                : ''
-            }
-          </div>
-
-          <div class="fgrid2">
-            <div class="field">
-              <label>Desconto (%)</label>
-              <input class="inp inp-sm" id="pdvDescInp" type="number" min="0" max="50" step="0.5" value="${S.pdvDescPct}" />
-            </div>
-            <div class="field">
-              <label>Entrega</label>
-              <select class="inp inp-sm" id="pdvEntregaSel">
-                ${['Retira no balcão', 'Rota de entrega', 'Entrega local']
-                  .map((e) => `<option value="${esc(e)}" ${S.pdvEntrega === e ? 'selected' : ''}>${esc(e)}</option>`)
-                  .join('')}
-              </select>
-            </div>
-          </div>
-
           ${
-            needsOverride
-              ? `<div class="guard">
-                  <strong>Trava de segurança ativa:</strong>
-                  ${descBlocked ? `Desconto (${descPct}%) acima do permitido (${maxDesc}%). ` : ''}
-                  ${creditBlocked ? 'Cliente sem limite disponível, bloqueado ou com título vencido.' : ''}
-                  <div style="margin-top:6px">
-                    ${
-                      S.pdvOverrideBy
-                        ? `<span class="bdg b-g">Liberado por ${esc(S.pdvOverrideBy)}</span>`
-                        : `<button type="button" class="btn bs bsm" id="btnLiberarDono">Liberar como Dono (${esc(S.perfil?.nome || 'Gestor')})</button>`
-                    }
+            S.pdvForma === 'A prazo'
+              ? `<div class="prazo-box" style="margin-top:8px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <span class="klbl">Prazo</span>
+                    <span class="bdg b-o">Vence ${fmtDateBr(addDaysIso(prazoDias))}</span>
                   </div>
+                  <div class="prazo-pills">
+                    ${PRAZOS_PADRAO.map(
+                      (d) =>
+                        `<button type="button" class="pbtn ${S.pdvPrazoMode === String(d) ? 'on' : ''}" data-prazo-mode="${d}">${d} dias</button>`
+                    ).join('')}
+                    <button type="button" class="pbtn ${S.pdvPrazoMode === 'custom' ? 'on' : ''}" data-prazo-mode="custom">Outro</button>
+                  </div>
+                  ${
+                    S.pdvPrazoMode === 'custom'
+                      ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
+                          <span style="font-size:12px;font-weight:600">Dias</span>
+                          <input class="inp inp-sm" id="pdvPrazoCustomInp" type="number" min="1" max="365" value="${S.pdvPrazoCustom}" style="width:90px" />
+                        </div>`
+                      : ''
+                  }
                 </div>`
               : ''
           }
-
-          <div style="border-top:1px solid var(--bd);padding-top:9px;display:flex;justify-content:space-between;align-items:baseline">
-            <span class="klbl">Total do pedido</span>
-            <span style="font-family:var(--disp);font-size:21px;font-weight:800;color:var(--red)">${fmtMoney(total)}</span>
-          </div>
-
-          <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:11px;font-size:13px" ${!S.pdvCart.length || S.pdvBusy ? 'disabled' : ''}>
-            ${S.pdvBusy ? 'Gravando pedido...' : '3. Fechar venda + Imprimir ½ A4 / WhatsApp'}
-          </button>
         </div>
+
+        <div class="fgrid2">
+          <div class="field">
+            <label>Desconto (%)</label>
+            <input class="inp inp-sm" id="pdvDescInp" type="number" min="0" max="50" step="0.5" value="${S.pdvDescPct}" />
+          </div>
+          <div class="field">
+            <label>Entrega</label>
+            <select class="inp inp-sm" id="pdvEntregaSel">
+              ${['Retira no balcão', 'Rota de entrega', 'Entrega local']
+                .map((e) => `<option value="${esc(e)}" ${S.pdvEntrega === e ? 'selected' : ''}>${esc(e)}</option>`)
+                .join('')}
+            </select>
+          </div>
+        </div>
+
+        ${
+          t.descVal > 0
+            ? `<div class="csub">Subtotal ${fmtMoney(t.subtotal)} · desconto ${fmtMoney(t.descVal)}</div>`
+            : ''
+        }
+
+        ${
+          t.needsOverride
+            ? `<div class="guard">
+                <strong>Precisa da liberação do dono.</strong>
+                ${t.descBlocked ? ` Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).` : ''}
+                ${t.creditBlocked ? ' Cliente sem limite, bloqueado ou com conta vencida.' : ''}
+                <div style="margin-top:6px">
+                  ${
+                    S.pdvOverrideBy
+                      ? `<span class="bdg b-g">Liberado por ${esc(S.pdvOverrideBy)}</span>`
+                      : `<button type="button" class="btn bs bsm" id="btnLiberarDono">Liberar como dono (${esc(S.perfil?.nome || 'Gestor')})</button>`
+                  }
+                </div>
+              </div>`
+            : ''
+        }
+
+        <div class="pdv-total">
+          <span class="klbl">Total</span>
+          <span>${fmtMoney(t.total)}</span>
+        </div>
+        <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:12px;font-size:14px" ${!S.pdvCart.length || S.pdvBusy ? 'disabled' : ''}>
+          ${S.pdvBusy ? 'Gravando pedido...' : 'Fechar venda e gerar ½ A4'}
+        </button>
+      </div>`;
+  }
+
+  function renderPdv() {
+    if (S.pdvStep === 'pagar') return renderPdvPayHtml();
+    const t = pdvTotals();
+    const q = S.pdvQuery.trim();
+    return `
+      <div class="pdv-sale">
+        <div class="pdv-stage">
+          ${renderPdvClientBlock()}
+          <div class="pdv-search-wrap">
+            <input
+              class="inp pdv-search"
+              id="pdvSearch"
+              type="search"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              enterkeyhint="search"
+              placeholder="Código ou nome do produto"
+              value="${esc(S.pdvQuery)}"
+            />
+            <div id="pdvDrawer" class="pdv-drawer" style="display:${q ? 'flex' : 'none'}">
+              ${q ? renderPdvSuggestHtml() : ''}
+            </div>
+          </div>
+          <div class="pdv-hint">Enter abre a quantidade. Atalho: 12*código lança direto e já libera o próximo.</div>
+          ${renderPdvLastHtml()}
+        </div>
+        ${renderPdvTicketHtml(t.total)}
       </div>`;
   }
 
@@ -2284,7 +2432,7 @@
   // ---------- Main Shell Render ----------
   const NAV_ITEMS = [
     { id: 'dash', label: 'Visão Geral', title: 'Painel CN Variedades', sub: 'Resumo em tempo real da operação' },
-    { id: 'pdv', label: 'Vender (PDV)', title: 'Vender em 3 toques', sub: 'Prazo 30/45/60/customizado, baixa de estoque e ½ A4' },
+    { id: 'pdv', label: 'Vender (PDV)', title: 'Vender', sub: 'Digite o produto, Enter, a quantidade, e o próximo. O pagamento fica na tela seguinte.' },
     { id: 'clientes', label: 'Clientes', title: 'Clientes e Crédito', sub: 'Área completa do cliente, compras, bancos e cadastro CPF/CNPJ' },
     { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: '311 itens reais sincronizados do catálogo' },
     { id: 'fin', label: 'Financeiro', title: 'Financeiro e Bancos', sub: 'Contas a receber, depósitos por banco e contas a pagar' },
@@ -2430,7 +2578,10 @@
           el.setSelectionRange(focusInfo.pos, focusInfo.pos);
         }
       }
+    } else if (S.pdvWantFocus && S.tab === 'pdv' && S.pdvStep === 'itens') {
+      $('#pdvSearch')?.focus();
     }
+    S.pdvWantFocus = false;
   }
 
   function bindAuthEvents() {
@@ -2489,6 +2640,7 @@
       el.addEventListener('click', () => {
         S.tab = el.dataset.goTab;
         if (S.tab !== 'clientes') S.selectedClientId = null;
+        if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
         render();
       });
     });
@@ -2552,13 +2704,24 @@
         render();
       });
     });
-    const bindPdvProductCards = (root = document) => {
-      root.querySelectorAll('[data-add-cart]').forEach((el) => {
+    const bindPdvHits = (root = document) => {
+      root.querySelectorAll('[data-pdv-hit]').forEach((el) => {
         el.addEventListener('click', () => {
-          if (isFariasEmpresa(getEmpresaPdv())) addToCart(el.dataset.addCart, 1);
-          else openAddQtyModal(el.dataset.addCart);
+          const quick = parseQuickAdd(S.pdvQuery);
+          if (quick) addToCart(el.dataset.pdvHit, quick.qty);
+          else openAddQtyModal(el.dataset.pdvHit);
         });
       });
+    };
+
+    const paintPdvDrawer = () => {
+      const box = $('#pdvDrawer');
+      if (!box) return;
+      const q = S.pdvQuery.trim();
+      box.style.display = q ? 'flex' : 'none';
+      box.innerHTML = q ? renderPdvSuggestHtml() : '';
+      if (q) bindPdvHits(box);
+      box.querySelector('.pdv-hit.on')?.scrollIntoView({ block: 'nearest' });
     };
 
     const bindPdvCliItems = (root = document) => {
@@ -2577,77 +2740,92 @@
               S.pdvPrazoCustom = Number(cli.prazo_padrao_dias);
             }
           }
-          render();
+          render(S.pdvStep === 'itens' ? { id: 'pdvSearch', pos: 0 } : null);
         });
       });
     };
 
     $('#pdvSearch')?.addEventListener('input', (e) => {
       S.pdvQuery = e.target.value;
-      const wrap = $('#pdvListWrap');
-      if (wrap) {
-        wrap.innerHTML = renderPdvProductsHtml();
-        bindPdvProductCards(wrap);
-      }
+      S.pdvPick = 0;
+      paintPdvDrawer();
     });
     $('#pdvSearch')?.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter') return;
-      const q = S.pdvQuery.trim().toLowerCase();
-      if (!q) return;
-      e.preventDefault();
-      const exact = S.produtos.find((p) => p.codigo.toLowerCase() === q);
-      const first =
-        exact ||
-        S.produtos.find(
-          (p) =>
-            (S.pdvCat === 'TODOS' || p.categoria_nome === S.pdvCat) &&
-            (p.nome.toLowerCase().includes(q) || p.codigo.toLowerCase().includes(q))
-        );
-      if (first) openAddQtyModal(first.codigo);
-    });
-    document.querySelectorAll('[data-pdv-cat]').forEach((b) => {
-      b.addEventListener('click', () => {
-        S.pdvCat = b.dataset.pdvCat;
-        render();
-      });
-    });
-    bindPdvProductCards(document);
-    bindPdvCliItems(document);
-    $('#pdvCliSearch')?.addEventListener('focus', () => {
-      const box = $('#pdvCliResults');
-      if (box && box.style.display === 'none') {
-        S.pdvCliOpen = true;
-        box.style.display = 'flex';
-        box.innerHTML = renderPdvCliResultsHtml();
-        bindPdvCliItems(box);
-        const btn = $('#btnTogglePdvCli');
-        if (btn) btn.textContent = 'Fechar';
+      const quick = parseQuickAdd(S.pdvQuery);
+      const term = (quick ? quick.rest : S.pdvQuery).trim();
+      const hits = term ? rankProdutos(term, 8) : [];
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!hits.length) return;
+        e.preventDefault();
+        const cur = S.pdvPick >= 0 && S.pdvPick < hits.length ? S.pdvPick : 0;
+        const dir = e.key === 'ArrowDown' ? 1 : -1;
+        S.pdvPick = (cur + dir + hits.length) % hits.length;
+        paintPdvDrawer();
+        return;
       }
+      if (e.key === 'Escape') {
+        if (!S.pdvQuery) return;
+        e.preventDefault();
+        e.stopPropagation();
+        S.pdvQuery = '';
+        S.pdvPick = 0;
+        e.target.value = '';
+        paintPdvDrawer();
+        return;
+      }
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (!term) return;
+      const prod = hits[S.pdvPick] || hits[0];
+      if (!prod) {
+        toast('Não achei esse produto. Tente outro nome ou o código.');
+        return;
+      }
+      if (quick) addToCart(prod.codigo, quick.qty);
+      else openAddQtyModal(prod.codigo);
     });
+    bindPdvHits(document);
+    bindPdvCliItems(document);
     $('#pdvCliSearch')?.addEventListener('input', (e) => {
       S.pdvCliQuery = e.target.value;
       S.pdvCliOpen = true;
       const box = $('#pdvCliResults');
       if (box) {
-        box.style.display = 'flex';
         box.innerHTML = renderPdvCliResultsHtml();
         bindPdvCliItems(box);
       }
-      const btn = $('#btnTogglePdvCli');
-      if (btn) btn.textContent = 'Fechar';
     });
     $('#btnTogglePdvCli')?.addEventListener('click', () => {
       S.pdvCliOpen = !S.pdvCliOpen;
-      const box = $('#pdvCliResults');
-      if (box) {
-        box.style.display = S.pdvCliOpen ? 'flex' : 'none';
-        if (S.pdvCliOpen) {
-          box.innerHTML = renderPdvCliResultsHtml();
-          bindPdvCliItems(box);
-        }
-      }
+      const box = $('#pdvCliBox');
       const btn = $('#btnTogglePdvCli');
-      if (btn) btn.textContent = S.pdvCliOpen ? 'Fechar' : 'Lista';
+      if (box) box.style.display = S.pdvCliOpen ? 'block' : 'none';
+      if (btn) btn.textContent = S.pdvCliOpen ? 'Fechar' : 'Trocar';
+      if (S.pdvCliOpen) {
+        const results = $('#pdvCliResults');
+        if (results) {
+          results.innerHTML = renderPdvCliResultsHtml();
+          bindPdvCliItems(results);
+        }
+        $('#pdvCliSearch')?.focus();
+      } else if (S.pdvStep === 'itens') {
+        $('#pdvSearch')?.focus();
+      }
+    });
+    $('#btnUndoLast')?.addEventListener('click', undoLastAdd);
+    $('#btnIrPagamento')?.addEventListener('click', () => {
+      if (!S.pdvCart.length) {
+        toast('Adicione um produto antes do pagamento.');
+        return;
+      }
+      S.pdvStep = 'pagar';
+      S.pdvQuery = '';
+      S.pdvPick = 0;
+      render();
+    });
+    $('#btnVoltarItens')?.addEventListener('click', () => {
+      S.pdvStep = 'itens';
+      render({ id: 'pdvSearch', pos: 0 });
     });
     document.querySelectorAll('[data-qty-edit]').forEach((b) => {
       b.addEventListener('click', () => openAddQtyModal(b.dataset.qtyEdit, { editMode: true }));
@@ -2657,6 +2835,14 @@
     });
     document.querySelectorAll('[data-qty-dec]').forEach((b) => {
       b.addEventListener('click', () => changeCartQty(b.dataset.qtyDec, -1));
+    });
+    document.querySelectorAll('[data-qty-remove]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const codigo = b.dataset.qtyRemove;
+        S.pdvCart = S.pdvCart.filter((x) => x.codigo !== codigo);
+        if (S.pdvLast?.codigo === codigo) S.pdvLast = null;
+        render(S.pdvStep === 'itens' ? { id: 'pdvSearch', pos: S.pdvQuery.length } : null);
+      });
     });
     $('#btnPdvNovoCli')?.addEventListener('click', () =>
       openNewClientModal((c) => {
@@ -2877,8 +3063,17 @@
   }
 
   // Global modal close delegate
+  function focusPdvSearchSoon() {
+    if (S.tab === 'pdv' && S.pdvStep !== 'pagar') {
+      setTimeout(() => $('#pdvSearch')?.focus(), 30);
+    }
+  }
+
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close-modal]')) closeModal();
+    if (e.target.closest('[data-close-modal]')) {
+      closeModal();
+      focusPdvSearchSoon();
+    }
   });
 
   // Register Service Worker for PWA
