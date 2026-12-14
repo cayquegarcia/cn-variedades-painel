@@ -315,6 +315,29 @@ a { color: inherit; }
   stroke-linejoin: round;
 }
 .valor-oculto { color: var(--mut); letter-spacing: 0.15em; }
+.cli-valores {
+  border-top: 1px solid var(--bd);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.cli-valores summary { color: var(--mut); font-size: 12px; cursor: pointer; }
+.cli-valores-grid { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 7px; color: var(--mut); font-size: 12px; }
+.cli-valores-grid strong { margin-left: 3px; color: var(--txt); }
+.receber-filtros { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.receber-filtro {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--bd2);
+  border-radius: 12px;
+  background: var(--card);
+  text-align: left;
+  font-size: 12px;
+}
+.receber-filtro[aria-pressed="true"] { color: var(--burg); background: var(--rbg); border-color: var(--red); }
+.receber-nota { margin: 9px 0 4px; }
+.stone-resumo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .fin-conexao {
   display: flex;
   align-items: center;
@@ -417,6 +440,29 @@ a { color: inherit; }
 .pdv-workspace-bar > span { color: var(--mut); font-weight: 600; }
 .pdv-end-actions { display: grid; gap: 8px; }
 .pdv-pay-prompt { margin-bottom: 6px; }
+.pdv-preco-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--burg);
+  font-size: 12px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.venda-meta {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  align-items: baseline;
+}
+.venda-meta progress { grid-column: 1 / -1; width: 100%; accent-color: var(--red); }
+.venda-rapida-link { justify-items: center; align-content: center; min-height: 106px; }
+.equipe-linha { gap: 12px; flex-wrap: wrap; }
+.equipe-form { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.equipe-form label { font-size: 12px; font-weight: 600; }
+.equipe-form label:nth-child(2) { max-width: 155px; }
+.equipe-ativo { display: flex; align-items: center; gap: 5px; min-height: 36px; }
 .pdv-cli {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   background: #fff; border: 1px solid var(--bd); border-radius: 14px; padding: 10px 12px;
@@ -621,6 +667,13 @@ a { color: inherit; }
     border-top: 1px solid var(--bd);
     padding: 7px 4px calc(8px + env(safe-area-inset-bottom));
   }
+  .ios-tabs-gestao { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .ios-tabs-venda { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .receber-filtros { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #btnFecharVenda { scroll-margin-block-end: calc(80px + env(safe-area-inset-bottom)); }
+  .toast { pointer-events: none; }
+  .pdv-rapido .pdv-search, .pdv-rapido .pdv-ticket .btn, .pdv-rapido .pbtn { min-height: 44px; }
+  .pdv-rapido .pdv-preco-link { min-height: 32px; }
   .itab {
     border: none; background: transparent; display: flex; flex-direction: column;
     align-items: center; gap: 3px; font-size: 10px; font-weight: 600; color: var(--mut);

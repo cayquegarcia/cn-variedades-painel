@@ -37,6 +37,8 @@
     produtos: [],
     clientes: [],
     vendas: [],
+    vendasReceber: [],
+    resumoReceber: {},
     vendaItensByVenda: {},
     pagamentos: [],
     contasPagar: [],
@@ -65,6 +67,10 @@
     pdvPick: 0,
     pdvLast: null, // { codigo, nome, foto_url, preco, added, canUndo }
     pdvWantFocus: false,
+    pdvPrecosCliente: {},
+    pdvPrecosCarregando: false,
+    equipe: [],
+    vendasDiaPorVendedor: {},
 
     // Clientes state
     cliQuery: '',
@@ -77,7 +83,8 @@
     prodFilter: 'TODOS', // TODOS | CONFERIR | BAIXO | ZERADO
 
     // Financeiro state
-    finSubTab: 'receber', // receber | bancos | pagar | contas
+    finSubTab: 'receber', // receber | bancos | pagar | contas | stone
+    finPrazo: '30',
     mostrarValores: false,
   };
 
@@ -94,6 +101,8 @@
   const fmtMoney = (n) =>
     Number(n || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const fmtInt = (n) => Number(n || 0).toLocaleString('pt-BR');
+  const isGestao = () => ['gerente', 'dono'].includes(S.perfil?.papel);
+  const isDono = () => S.perfil?.papel === 'dono';
   const diaDaLoja = new Intl.DateTimeFormat('pt-BR', {
     timeZone: FUSO_LOJA, year: 'numeric', month: '2-digit', day: '2-digit',
   });
@@ -121,12 +130,8 @@
   }
 
   function addDaysIso(days) {
-    const dt = new Date();
-    dt.setDate(dt.getDate() + Number(days || 0));
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const d = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const [d, m, y] = diaDaLoja.format().split('/').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + Number(days || 0))).toISOString().slice(0, 10);
   }
 
   function isToday(iso) {
@@ -278,15 +283,10 @@
       return;
     }
 
-    const { count } = await sb
-      .from('usuarios_painel')
-      .select('id', { count: 'exact', head: true })
-      .eq('cliente_id', TENANT_ID);
-
     const nome =
       (user.user_metadata && user.user_metadata.nome) ||
       (user.email ? user.email.split('@')[0] : 'Equipe CN');
-    const papel = count === 0 ? 'dono' : 'vendedor';
+    const papel = 'vendedor';
 
     const { data: inserted } = await sb
       .from('usuarios_painel')
@@ -296,17 +296,24 @@
         nome,
         email: user.email || '',
         papel,
+        ativo: false,
       })
       .select('*')
       .single();
 
-    S.perfil = inserted || { nome, email: user.email, papel };
+    S.perfil = inserted || { nome, email: user.email, papel, ativo: false };
   }
 
   async function loadAllData() {
     S.loading = true;
     render();
     try {
+      const { data: perfil, error: perfilError } = await sb.from('usuarios_painel')
+        .select('*').eq('cliente_id', TENANT_ID).eq('auth_user_id', S.session.user.id).maybeSingle();
+      if (perfilError) throw perfilError;
+      if (!S.session) return;
+      if (perfil) S.perfil = perfil;
+      if (!S.perfil?.ativo) return;
       const [
         empRes,
         catRes,
@@ -319,10 +326,16 @@
         rotRes,
         autRes,
         draftRes,
+        equipeRes,
+        metaRes,
+        receberRes,
+        resumoReceberRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
-        sb.from('produtos').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000),
+        isGestao()
+          ? sb.from('produtos').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000)
+          : sb.rpc('catalogo_venda_cn'),
         sb.from('clientes').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000),
         sb.from('vendas').select('*').eq('cliente_id', TENANT_ID).order('fechada_em', { ascending: false }).limit(500),
         sb.from('venda_itens').select('*').limit(2000),
@@ -331,6 +344,11 @@
         sb.from('rotas').select('*').eq('cliente_id', TENANT_ID).order('nome'),
         sb.from('config_automacoes').select('*').eq('cliente_id', TENANT_ID).order('chave'),
         sb.from('venda_rascunhos_cn').select('*').order('atualizado_em', { ascending: false }),
+        isGestao() ? sb.from('usuarios_painel').select('*').eq('cliente_id', TENANT_ID).order('nome') : {},
+        sb.rpc('resumo_vendas_dia_cn'),
+        isGestao() ? sb.from('vendas').select('*').eq('cliente_id', TENANT_ID)
+          .in('status', ['Em aberto', 'Vencido']).order('data_vencimento').limit(1000) : {},
+        isGestao() ? sb.rpc('resumo_receber_cn') : {},
       ]);
 
       if (venRes.error) throw venRes.error;
@@ -343,6 +361,10 @@
       S.contasPagar = cpRes.data || [];
       S.rotas = rotRes.data || [];
       S.automacoes = autRes.data || [];
+      S.equipe = equipeRes.data || [];
+      S.vendasDiaPorVendedor = metaRes.data || {};
+      S.vendasReceber = receberRes.data || [];
+      S.resumoReceber = resumoReceberRes.data || {};
       if (!draftRes.error) S.pdvRascunhos = draftRes.data || [];
 
       const byVenda = {};
@@ -357,7 +379,8 @@
         S.pdvEmpresaId = cnMain.id;
       }
       if (!S.pdvClientId && S.clientes.length) {
-        S.pdvClientId = S.clientes[0].id;
+        const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
+        S.pdvClientId = balcao?.id || '';
       }
     } catch (err) {
       console.error(err);
@@ -515,9 +538,17 @@
       .join('\n');
   }
 
-  function openReceiptModal(vendaId) {
-    const venda = S.vendas.find((v) => v.id === vendaId);
+  async function openReceiptModal(vendaId) {
+    const venda = S.vendas.find((v) => v.id === vendaId) || S.vendasReceber.find((v) => v.id === vendaId);
     if (!venda) return;
+    if (!S.vendaItensByVenda[vendaId]) {
+      const { data, error } = await sb.from('venda_itens').select('*').eq('venda_id', vendaId);
+      if (error) {
+        toast('Não foi possível carregar os itens da nota.');
+        return;
+      }
+      S.vendaItensByVenda[vendaId] = data || [];
+    }
     const cli = S.clientes.find((c) => c.id === venda.cliente_ref_id);
     const waText = buildWhatsappText(venda);
     const phoneDigits = onlyDigits(cli?.whatsapp || cli?.telefone || '');
@@ -668,7 +699,7 @@
           </div>
           <div class="field">
             <label>Limite de crédito (R$)</label>
-            <input class="inp" id="ncLimite" type="number" step="0.01" min="0" value="1500" />
+            <input class="inp" id="ncLimite" type="number" step="0.01" min="0" value="${isGestao() ? 1500 : 0}" ${isGestao() ? '' : 'disabled'} />
           </div>
           <div class="field">
             <label>Rota / Vendedor</label>
@@ -1169,17 +1200,61 @@
     const total = Math.max(0, subtotal - descVal);
     const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
     const descBlocked = S.pdvCart.length > 0 && descPct > maxDesc;
+    const precoBloqueado = S.pdvCart.some((it) => Math.round(it.preco * (100 - descPct)) < Math.round(it.preco_minimo * 100));
     const creditBlocked =
       S.pdvForma === 'A prazo' &&
       cli &&
       (cli.bloqueado ||
         Number(cli.valor_vencido) > 0 ||
         Number(cli.valor_usado) + total > Number(cli.limite_credito));
-    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, creditBlocked, needsOverride: descBlocked || creditBlocked };
+    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked, needsOverride: descBlocked || precoBloqueado || creditBlocked };
   }
 
   // ---------- PDV Actions ----------
+  let precosPedido = 0;
+
+  function precoPdv(produto) {
+    return Number(S.pdvPrecosCliente[produto.codigo] ?? produto.preco);
+  }
+
+  async function carregarPrecosCliente(reprecificar = false) {
+    const pedido = ++precosPedido;
+    const cliente = S.clientes.find((c) => c.id === S.pdvClientId);
+    S.pdvPrecosCliente = {};
+    S.pdvPrecosCarregando = Boolean(cliente && !cliente.nome.toLowerCase().includes('consumidor final'));
+    if (reprecificar) {
+      for (const item of S.pdvCart) {
+        const produto = S.produtos.find((p) => p.codigo === item.codigo);
+        if (produto) item.preco = Number(produto.preco);
+      }
+      S.pdvLast = null;
+    }
+    if (!S.pdvPrecosCarregando) return;
+    try {
+      const { data, error } = await sb.rpc('precos_cliente_cn', { p_cliente: cliente.id });
+      if (pedido !== precosPedido) return;
+      if (error) throw error;
+      S.pdvPrecosCliente = data || {};
+      if (reprecificar) {
+        for (const item of S.pdvCart) {
+          if (Object.hasOwn(S.pdvPrecosCliente, item.codigo)) item.preco = Number(S.pdvPrecosCliente[item.codigo]);
+        }
+      }
+    } catch {
+      if (pedido === precosPedido) toast('Não consegui consultar o último preço. Confira antes de finalizar.');
+    } finally {
+      if (pedido === precosPedido) {
+        S.pdvPrecosCarregando = false;
+        if (S.tab === 'pdv') {
+          const busca = document.activeElement?.id === 'pdvSearch' ? document.activeElement : null;
+          render(busca ? { id: busca.id, pos: busca.selectionStart } : null);
+        }
+      }
+    }
+  }
+
   function resetPdvPedido() {
+    precosPedido++;
     S.pdvCart = [];
     S.pdvRascunho = null;
     S.pdvForma = '';
@@ -1194,6 +1269,8 @@
     S.pdvCliOpen = false;
     S.pdvPick = 0;
     S.pdvStep = 'itens';
+    S.pdvPrecosCliente = {};
+    S.pdvPrecosCarregando = false;
   }
 
   async function salvarRascunhoPdv() {
@@ -1224,6 +1301,7 @@
       if (S.session?.user?.id !== usuarioId) return false;
       S.pdvRascunhos = [data, ...S.pdvRascunhos.filter((r) => r.id !== data.id)];
       resetPdvPedido();
+      S.pdvClientId = '';
       toast('Rascunho salvo. Você pode continuar depois.');
       return true;
     } catch (err) {
@@ -1246,7 +1324,7 @@
       return produto ? {
         ...item,
         nome: produto.nome,
-        preco: Number(produto.preco),
+        preco: Number(item.preco ?? produto.preco),
         preco_minimo: Number(produto.preco_minimo || produto.preco * 0.9),
         desc_max_pct: Number(produto.desc_max_pct ?? 10),
         foto_url: produto.foto_url,
@@ -1259,6 +1337,7 @@
     S.pdvDescPct = pedido.desconto;
     S.pdvEntrega = pedido.entrega;
     S.tab = 'pdv';
+    carregarPrecosCliente();
     closeModal();
     render({ id: 'pdvSearch', pos: 0 });
   }
@@ -1286,7 +1365,7 @@
           <div class="lrow">
             <div>
               <strong>${esc(cliente?.nome || 'Consumidor final')}</strong>
-              <div class="csub">${itens} ${itens === 1 ? 'item' : 'itens'} · ${fmtDateTimeBr(r.atualizado_em)}</div>
+              <div class="csub">${itens} ${itens === 1 ? 'item' : 'itens'} · ${fmtDateTimeBr(r.atualizado_em)}${r.usuario_id !== S.session?.user?.id ? ' · ' + esc(S.equipe.find((u) => u.auth_user_id === r.usuario_id)?.nome || 'Vendedor') : ''}</div>
             </div>
             <button type="button" class="btn bs bsm" data-editar-rascunho="${esc(r.id)}">${S.pdvCart.length ? 'Guardar atual e abrir' : 'Continuar venda'}</button>
           </div>`;
@@ -1304,19 +1383,21 @@
     render();
   }
 
-  function addToCart(codigo, qty = 1, { replace = false } = {}) {
+  function addToCart(codigo, qty = 1, { replace = false, preco = null } = {}) {
     const prod = S.produtos.find((p) => p.codigo === codigo);
-    if (!prod) return;
+    if (!prod || S.pdvPrecosCarregando) return;
     S.pdvOverrideBy = '';
     const qtd = Math.max(1, parseInt(qty, 10) || 1);
     const existing = S.pdvCart.find((x) => x.codigo === codigo);
+    const unitario = preco ?? existing?.preco ?? precoPdv(prod);
     if (existing) {
       existing.qtd = replace ? qtd : existing.qtd + qtd;
+      existing.preco = unitario;
     } else {
       S.pdvCart.push({
         codigo: prod.codigo,
         nome: prod.nome,
-        preco: Number(prod.preco),
+        preco: unitario,
         preco_minimo: Number(prod.preco_minimo || prod.preco * 0.9),
         desc_max_pct: Number(prod.desc_max_pct ?? 10),
         qtd,
@@ -1327,7 +1408,7 @@
       codigo: prod.codigo,
       nome: prod.nome,
       foto_url: prod.foto_url,
-      preco: Number(prod.preco),
+      preco: unitario,
       added: qtd,
       canUndo: !replace,
     };
@@ -1358,7 +1439,8 @@
     const empPdv = getEmpresaPdv();
     const isAtacado = !isFariasEmpresa(empPdv);
     const initialQty = editMode && existing ? existing.qtd : isAtacado ? '' : 1;
-    const preco = Number(prod.preco || 0);
+    if (S.pdvPrecosCarregando) return;
+    const preco = existing?.preco ?? precoPdv(prod);
     const estoque = Number(prod.estoque || 0);
 
     openModal(`
@@ -1387,6 +1469,11 @@
       </div>
 
       <form id="frmAddQty" style="display:flex;flex-direction:column;gap:12px">
+        ${editMode ? `<div class="field">
+          <label for="aqPreco">Preço por peça</label>
+          <input class="inp" id="aqPreco" type="number" inputmode="decimal" step="0.01" min="0.01" max="9999999999.99" value="${preco}" required />
+          <span class="csub">Mínimo ${fmtMoney(existing.preco_minimo)}. Abaixo disso, precisa de aprovação.</span>
+        </div>` : ''}
         <div>
           <div class="klbl" style="margin-bottom:6px">Quantidade desejada</div>
           <div style="display:flex;align-items:center;gap:8px">
@@ -1445,7 +1532,7 @@
           <div class="fbar">
             <button type="button" class="btn bs" data-close-modal>Cancelar</button>
             <button type="submit" class="btn bp" id="aqConfirm" style="padding:9px 18px">
-              ${editMode ? 'Atualizar quantidade' : 'Adicionar ao pedido'}
+              ${editMode ? 'Atualizar item' : 'Adicionar ao pedido'}
             </button>
           </div>
         </div>
@@ -1453,16 +1540,18 @@
     `);
 
     const inp = $('#aqInput');
+    const precoInp = $('#aqPreco');
     const subEl = $('#aqSubVal');
     const warnEl = $('#aqWarn');
 
     function syncPreview() {
       const q = Math.max(1, parseInt(inp.value, 10) || 1);
-      subEl.textContent = fmtMoney(preco * q);
+      subEl.textContent = fmtMoney((precoInp ? Number(precoInp.value) : preco) * q);
       if (warnEl) warnEl.style.display = q > estoque ? 'block' : 'none';
     }
 
     inp.addEventListener('input', syncPreview);
+    precoInp?.addEventListener('input', syncPreview);
     $('#aqMinus')?.addEventListener('click', () => {
       inp.value = Math.max(1, (parseInt(inp.value, 10) || 1) - 1);
       syncPreview();
@@ -1496,7 +1585,7 @@
     $('#frmAddQty')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const q = Math.max(1, parseInt(inp.value, 10) || 1);
-      addToCart(codigo, q, { replace: editMode });
+      addToCart(codigo, q, { replace: editMode, preco: precoInp ? Number(precoInp.value) : null });
       closeModal();
       toast(editMode ? `Quantidade atualizada para ${q}x ${prod.nome}` : `+${q}x ${prod.nome} adicionados ao pedido!`);
     });
@@ -1518,27 +1607,14 @@
   }
 
   async function fecharVenda() {
-    if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando) return;
+    if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando || S.pdvPrecosCarregando) return;
     if (!S.pdvForma) {
       toast('Escolha a forma de pagamento antes de finalizar.');
       return;
     }
-    const cli = S.clientes.find((c) => c.id === S.pdvClientId);
-    const subtotal = S.pdvCart.reduce((acc, it) => acc + it.preco * it.qtd, 0);
-    const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
-    const total = Math.max(0, subtotal * (1 - descPct / 100));
-
-    const maxDescItem = Math.min(...S.pdvCart.map((it) => it.desc_max_pct));
-    const needsDescOverride = descPct > maxDescItem;
-    const needsCreditOverride =
-      S.pdvForma === 'A prazo' &&
-      cli &&
-      (cli.bloqueado ||
-        Number(cli.valor_vencido) > 0 ||
-        Number(cli.valor_usado) + total > Number(cli.limite_credito));
-
-    if ((needsDescOverride || needsCreditOverride) && !S.pdvOverrideBy) {
-      toast('Essa venda precisa de liberação do dono antes de fechar.');
+    const { cli, descPct, needsOverride } = pdvTotals();
+    if (needsOverride && (!isGestao() || !S.pdvOverrideBy)) {
+      toast('Essa venda precisa de aprovação do gerente ou dono.');
       return;
     }
 
@@ -1557,7 +1633,7 @@
         p_desconto_pct: descPct,
         p_entrega_tipo: S.pdvEntrega,
         p_autorizado_por: S.pdvOverrideBy || null,
-        p_itens: S.pdvCart.map((it) => ({ codigo: it.codigo, qtd: it.qtd })),
+        p_itens: S.pdvCart.map((it) => ({ codigo: it.codigo, qtd: it.qtd, preco: it.preco })),
       };
       const { data, error } = rascunho
         ? await sb.rpc('finalizar_rascunho_venda_cn', {
@@ -1568,6 +1644,7 @@
 
       if (rascunho) S.pdvRascunhos = S.pdvRascunhos.filter((r) => r.id !== rascunho.id);
       resetPdvPedido();
+      S.pdvClientId = '';
       toast(`Venda ${data.numero_pedido} fechada! Estoque atualizado.`);
       await loadAllData();
       if (data?.id) openReceiptModal(data.id);
@@ -1594,8 +1671,61 @@
 
   function renderSalvarRascunho() {
     return `<button type="button" class="btn bs bblock" id="btnSalvarRascunho" ${S.pdvCart.length ? '' : 'disabled'}>
-      ${S.pdvSalvando ? 'Salvando rascunho...' : 'Guardar como rascunho'}
+      ${S.pdvSalvando ? 'Salvando rascunho...' : !isGestao() && pdvTotals().needsOverride ? 'Guardar para aprovação' : 'Guardar como rascunho'}
     </button>`;
+  }
+
+  function resumoVendedor(usuario) {
+    return S.vendasDiaPorVendedor[usuario?.auth_user_id] || { valor: 0, pedidos: 0 };
+  }
+
+  function renderMinhaMeta() {
+    const resumo = resumoVendedor(S.perfil);
+    const meta = Number(S.perfil?.meta_diaria || 0);
+    return `<section class="card venda-meta">
+      <div><div class="klbl">Minhas vendas hoje</div><strong class="kval">${fmtMoney(resumo.valor)}</strong></div>
+      <div><div class="klbl">Meta do dia</div><strong>${meta ? fmtMoney(meta) : 'Sem meta'}</strong></div>
+      <span class="csub">${resumo.pedidos} ${resumo.pedidos === 1 ? 'pedido' : 'pedidos'}</span>
+      ${meta ? `<progress aria-label="Progresso da meta diária" max="${meta}" value="${Math.min(meta, Number(resumo.valor))}"></progress>` : ''}
+    </section>`;
+  }
+
+  function renderVendedor() {
+    return `
+      ${renderMinhaMeta()}
+      <button type="button" class="dash-shortcut dash-shortcut-sale venda-rapida-link" data-go-tab="pdv">
+        <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.pdv}</span>
+        <span class="dash-shortcut-label">Venda rápida</span>
+      </button>
+      <section class="card">
+        <h2 class="ctitle">Minhas vendas de hoje</h2>
+        ${S.vendas.filter((v) => isToday(v.fechada_em)).map((v) => `
+          <div class="lrow">
+            <div><strong>${esc(v.cliente_nome)}</strong><div class="csub">${esc(v.numero_pedido)}</div></div>
+            <div class="fbar"><strong>${fmtMoney(v.total)}</strong><button type="button" class="btn bs bsm" data-receipt="${esc(v.id)}">Nota</button></div>
+          </div>`).join('') || '<div class="empty">Nenhuma venda finalizada hoje.</div>'}
+      </section>`;
+  }
+
+  function renderEquipe() {
+    return `<section class="card">
+      <div class="chead"><h2 class="ctitle">Equipe e metas do dia</h2></div>
+      ${S.equipe.map((u) => {
+        const atual = resumoVendedor(u);
+        const proprio = u.auth_user_id === S.session.user.id;
+        return `<div class="lrow equipe-linha">
+          <div><strong>${esc(u.nome)}</strong><div class="csub">${esc(u.email)} · ${u.ativo ? esc(u.papel) : 'Aguardando liberação'}</div>
+            <div class="csub">${fmtMoney(atual.valor)} em ${atual.pedidos} ${atual.pedidos === 1 ? 'pedido' : 'pedidos'}</div>
+          </div>
+          ${isDono() ? `<form class="equipe-form" data-editar-perfil="${esc(u.id)}">
+            <label>Perfil <select class="inp" name="papel" ${proprio ? 'disabled' : ''}>${['vendedor','gerente','dono'].map((papel) => `<option ${papel === u.papel ? 'selected' : ''}>${papel}</option>`).join('')}</select></label>
+            <label>Meta diária (R$) <input class="inp" name="meta" type="number" min="0" step="0.01" value="${Number(u.meta_diaria || 0)}" required /></label>
+            <label class="equipe-ativo"><input type="checkbox" name="ativo" ${u.ativo ? 'checked' : ''} ${proprio ? 'disabled' : ''} /> Ativo</label>
+            <button type="submit" class="btn bp">Salvar</button>
+          </form>` : `<span class="bdg b-n">Meta: ${Number(u.meta_diaria) ? fmtMoney(u.meta_diaria) : 'Sem meta'}</span>`}
+        </div>`;
+      }).join('')}
+    </section>`;
   }
 
   function renderAuth() {
@@ -1835,7 +1965,7 @@
               <div class="pdv-hit-name">${esc(p.nome)}</div>
               <div class="csub">Cód. ${esc(p.codigo)} · Estoque ${fmtInt(p.estoque)}${quick ? ' · lança ' + quick.qty + ' un.' : ''}</div>
             </div>
-            <div class="pdv-hit-price">${fmtMoney(p.preco)}</div>
+            <div class="pdv-hit-price">${fmtMoney(precoPdv(p))}${Object.hasOwn(S.pdvPrecosCliente, p.codigo) ? '<div class="csub">Último preço</div>' : ''}</div>
           </button>`;
       })
       .join('');
@@ -1849,6 +1979,7 @@
         <div style="min-width:0">
           <div class="klbl">Cliente</div>
           <div class="pdv-cli-name">${esc(cli ? cli.nome : 'Consumidor final')}</div>
+          ${S.pdvPrecosCarregando ? '<div class="csub">Buscando os últimos preços...</div>' : Object.keys(S.pdvPrecosCliente).length ? '<div class="csub">Preços da última compra por produto</div>' : ''}
         </div>
         <div class="fbar">
           <span class="bdg ${sem.bdg}">${esc(sem.label)}</span>
@@ -1900,7 +2031,7 @@
                   <button type="button" class="pdv-qbtn" data-qty-edit="${esc(it.codigo)}" title="Mudar quantidade">${it.qtd}</button>
                   <div class="pdv-line-main">
                     <div class="pdv-line-name">${esc(it.nome)}</div>
-                    <div class="csub">${fmtMoney(it.preco)}</div>
+                    <button type="button" class="pdv-preco-link" data-qty-edit="${esc(it.codigo)}" aria-label="Editar preço de ${esc(it.nome)}">${fmtMoney(it.preco)}</button>
                   </div>
                   <div class="pdv-line-sub">${fmtMoney(it.preco * it.qtd)}</div>
                   <button type="button" class="pdv-x" data-qty-remove="${esc(it.codigo)}" title="Tirar item">×</button>
@@ -2031,14 +2162,17 @@
         ${
           t.needsOverride
             ? `<div class="guard">
-                <strong>Precisa da liberação do dono.</strong>
+                <strong>Precisa da aprovação do gerente ou dono.</strong>
+                ${t.precoBloqueado ? ' Um produto ficou abaixo do preço mínimo.' : ''}
                 ${t.descBlocked ? ` Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).` : ''}
                 ${t.creditBlocked ? ' Cliente sem limite, bloqueado ou com conta vencida.' : ''}
                 <div style="margin-top:6px">
                   ${
                     S.pdvOverrideBy
                       ? `<span class="bdg b-g">Liberado por ${esc(S.pdvOverrideBy)}</span>`
-                      : `<button type="button" class="btn bs bsm" id="btnLiberarDono">Liberar como dono (${esc(S.perfil?.nome || 'Gestor')})</button>`
+                      : isGestao()
+                        ? '<button type="button" class="btn bs bsm" id="btnLiberarDono">Aprovar esta venda</button>'
+                        : '<span class="csub">Guarde o rascunho para revisão em Rascunhos de venda.</span>'
                   }
                 </div>
               </div>`
@@ -2051,7 +2185,7 @@
         </div>
         <div class="pdv-end-actions">
           ${renderSalvarRascunho()}
-          <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:12px;font-size:14px" ${!S.pdvCart.length || !S.pdvForma || S.pdvBusy ? 'disabled' : ''}>
+          <button type="button" class="btn bp bblock" id="btnFecharVenda" style="padding:12px;font-size:14px" ${!S.pdvCart.length || !S.pdvForma || S.pdvBusy || S.pdvPrecosCarregando || (t.needsOverride && !S.pdvOverrideBy) ? 'disabled' : ''}>
             ${S.pdvBusy ? 'Gravando pedido...' : 'Finalizar venda e gerar ½ A4'}
           </button>
         </div>
@@ -2062,7 +2196,8 @@
     const t = pdvTotals();
     const q = S.pdvQuery.trim();
     return `
-      <section class="pdv-workspace" ${S.pdvBusy || S.pdvSalvando ? 'inert aria-busy="true"' : ''}>
+      <section class="pdv-workspace ${isGestao() ? '' : 'pdv-rapido'}" ${S.pdvBusy || S.pdvSalvando ? 'inert aria-busy="true"' : ''}>
+      ${!isGestao() && S.pdvStep === 'itens' ? renderMinhaMeta() : ''}
       <div class="pdv-workspace-bar">
         <span>${S.pdvRascunho ? 'Editando rascunho' : 'Venda em andamento'}</span>
         <button type="button" class="btn bs" id="btnVerRascunhos">Rascunhos${S.pdvRascunhos.length ? ` (${S.pdvRascunhos.length})` : ''}</button>
@@ -2231,25 +2366,14 @@
           </div>
         </div>
 
-        <div class="kgrid">
-          <div class="kcard">
-            <div class="klbl">Limite de crédito</div>
-            <div class="kval">${fmtMoney(lim)}</div>
+        <details class="cli-valores">
+          <summary>Ver valores e limites</summary>
+          <div class="cli-valores-grid">
+            <span>Em aberto <strong>${fmtMoney(usado)}</strong></span>
+            <span>Limite de crédito <strong>${fmtMoney(lim)}</strong></span>
+            <span>Crédito disponível <strong>${fmtMoney(disp)}</strong></span>
           </div>
-          <div class="kcard">
-            <div class="klbl">Em aberto (usado)</div>
-            <div class="kval" style="color:${usado > 0 ? 'var(--a)' : 'var(--txt)'}">${fmtMoney(usado)}</div>
-          </div>
-          <div class="kcard">
-            <div class="klbl">Disponível agora</div>
-            <div class="kval" style="color:var(--g)">${fmtMoney(disp)}</div>
-          </div>
-          <div class="kcard">
-            <div class="klbl">Total de pedidos</div>
-            <div class="kval">${vendasCli.length}</div>
-            <div class="kmeta">${pagsCli.length} pagamentos registrados</div>
-          </div>
-        </div>
+        </details>
       </div>
 
       <div class="card">
@@ -2284,10 +2408,6 @@
       ? list
           .map((c) => {
             const sem = getSemaforo(c);
-            const lim = Number(c.limite_credito || 0);
-            const usado = Number(c.valor_usado || 0);
-            const pct = lim > 0 ? Math.min(100, Math.round((usado / lim) * 100)) : 0;
-            const fillCol = pct >= 85 || c.valor_vencido > 0 ? 'var(--red)' : pct >= 60 ? 'var(--a)' : 'var(--g)';
             return `
               <div class="crow" data-open-cli="${c.id}">
                 <div style="flex:1;min-width:180px">
@@ -2297,14 +2417,8 @@
                     <span class="bdg b-n">Prazo ${c.prazo_padrao_dias || 0}d</span>
                   </div>
                   <div class="csub">${c.cpf_cnpj ? esc(c.cpf_cnpj) + ' · ' : ''}${esc(c.cidade || '')}${c.rota ? ' · ' + esc(c.rota) : ''}</div>
-                  ${
-                    lim > 0
-                      ? `<div class="track" style="max-width:260px"><div class="fill" style="width:${pct}%;background:${fillCol}"></div></div>`
-                      : ''
-                  }
                 </div>
                 <div style="text-align:right">
-                  <div style="font-weight:700">${fmtMoney(usado)} <span class="csub">/ ${fmtMoney(lim)}</span></div>
                   <div class="csub">Abrir detalhes →</div>
                 </div>
               </div>`;
@@ -2435,8 +2549,15 @@
   }
 
   function renderFin() {
-    const abertas = S.vendas.filter((v) => v.status === 'Em aberto');
-    const totalReceber = abertas.reduce((s, v) => s + Number(v.total || 0), 0);
+    const abertas = S.vendasReceber;
+    const contasNoPrazo = (prazo) => {
+      if (prazo === 'total') return abertas;
+      const limite = addDaysIso(prazo);
+      return abertas.filter((v) => v.data_vencimento && v.data_vencimento <= limite);
+    };
+    const somaPrazo = (prazo) => S.resumoReceber[prazo]
+      ?? contasNoPrazo(prazo).reduce((s, v) => s + Number(v.total || 0), 0);
+    const totalReceber = somaPrazo('total');
     const totalPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
     const totalPagarAberto = S.contasPagar
       .filter((c) => c.status !== 'Paga')
@@ -2453,14 +2574,24 @@
 
     let body = '';
     if (S.finSubTab === 'receber') {
-      body = abertas.length
-        ? abertas
+      const filtradas = contasNoPrazo(S.finPrazo);
+      body = `
+        <div class="receber-filtros" aria-label="Vencimento das contas a receber">
+          ${['30','60','90','total'].map((prazo) => `
+            <button type="button" class="receber-filtro" data-fin-prazo="${prazo}" aria-pressed="${prazo === S.finPrazo}">
+              <span>${prazo === 'total' ? 'Total em aberto' : `Até ${prazo} dias`}</span>
+              <strong>${valorFinanceiro(somaPrazo(prazo))}</strong>
+            </button>`).join('')}
+        </div>
+        <div class="csub receber-nota">Os prazos são cumulativos e incluem os valores vencidos.</div>
+        ${filtradas.length
+        ? filtradas
             .map(
               (v) => `
               <div class="lrow">
                 <div>
                   <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)}</div>
-                  <div class="csub">Prazo ${v.prazo_dias}d · Vencimento: <strong>${fmtDateBr(v.data_vencimento)}</strong></div>
+                    <div class="csub">${v.data_vencimento ? 'Vencimento: ' + fmtDateBr(v.data_vencimento) : 'Sem vencimento informado'}</div>
                 </div>
                 <div class="fbar">
                   <strong>${valorFinanceiro(v.total)}</strong>
@@ -2470,7 +2601,7 @@
               </div>`
             )
             .join('')
-        : '<div class="empty">Nenhuma nota a receber em aberto no momento.</div>';
+        : '<div class="empty">Nenhuma conta a receber neste prazo.</div>'}`;
     } else if (S.finSubTab === 'bancos') {
       const entries = Object.entries(porBanco).sort((a, b) => b[1].total - a[1].total);
       body = `
@@ -2490,6 +2621,18 @@
                 .join('')
             : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'
         }`;
+    } else if (S.finSubTab === 'stone') {
+      body = `
+        <div class="fin-conexao">
+          <span class="dash-shortcut-icon dash-shortcut-fin" aria-hidden="true">${ICONS.fin}</span>
+          <div><h2 class="ctitle">Maquininha Stone</h2><div class="csub">Depósitos e agenda de recebimentos da Stone</div></div>
+          <button type="button" class="btn bs" id="btnVincularStone">Vincular Stone</button>
+        </div>
+        <div class="receber-filtros stone-resumo">
+          <div class="kcard"><div class="klbl">Depósito previsto hoje</div><div class="kval">—</div><div class="kmeta">Aguardando vinculação</div></div>
+          <div class="kcard"><div class="klbl">Próximos pagamentos</div><div class="kmeta">A agenda aparece depois que a conta estiver vinculada.</div></div>
+        </div>
+        <details class="cli-valores"><summary>Taxas e descontos da Stone</summary><p class="csub">Valores disponíveis após a vinculação.</p></details>`;
     } else if (S.finSubTab === 'contas') {
       body = `
         <div class="fin-conexao">
@@ -2530,9 +2673,10 @@
     return `
       <section class="dash-resumo">
         <div class="chead">
-          <h2 class="ctitle">Resumo financeiro</h2>
+          <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : 'Resumo financeiro'}</h2>
           ${renderValoresToggle()}
         </div>
+      ${['receber', 'contas', 'stone'].includes(S.finSubTab) ? '' : `
       <div class="kgrid">
         <div class="kcard">
           <div class="klbl">A receber (A prazo)</div>
@@ -2553,16 +2697,17 @@
           <div class="kval">${valorFinanceiro(totalPags + totalReceber - totalPagarAberto)}</div>
           <div class="kmeta">Recebido + a receber − a pagar</div>
         </div>
-      </div>
+      </div>`}
       </section>
 
       <div class="card">
         <div class="chead">
           <div class="subtabs">
-            <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber${S.mostrarValores ? ` (${abertas.length})` : ''}</button>
+            <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber</button>
             <button class="${S.finSubTab === 'bancos' ? 'on' : ''}" data-fin-sub="bancos">Entradas por banco</button>
             <button class="${S.finSubTab === 'pagar' ? 'on' : ''}" data-fin-sub="pagar">Contas a pagar (${S.contasPagar.length})</button>
             <button class="${S.finSubTab === 'contas' ? 'on' : ''}" data-fin-sub="contas">Contas conectadas</button>
+            <button class="${S.finSubTab === 'stone' ? 'on' : ''}" data-fin-sub="stone">Stone</button>
           </div>
         </div>
         ${body}
@@ -2661,20 +2806,37 @@
     { id: 'fin', label: 'Financeiro', title: 'Financeiro e Bancos', sub: 'Contas a receber, depósitos por banco e contas a pagar' },
     { id: 'rotas', label: 'Rotas', title: 'Rotas de Entrega', sub: 'Entregas regionais do Vale do Rio Doce' },
     { id: 'wpp', label: 'WhatsApp', title: 'WhatsApp e Automações', sub: 'Resumo diário das 18h e avisos automáticos' },
+    { id: 'equipe', label: 'Equipe', title: 'Equipe e metas', sub: 'Desempenho diário e acesso da equipe', icon: 'clientes' },
   ];
 
+  function canOpenTab(id) {
+    if (['dash', 'pdv'].includes(id)) return true;
+    if (id === 'wpp') return isDono();
+    return isGestao();
+  }
+
   function renderApp() {
+    if (!S.loading && !S.perfil?.ativo) {
+      return `<div class="auth-wrap"><div class="auth-card">
+        <h1>Aguardando liberação</h1>
+        <p>O dono libera o cadastro em Equipe.</p>
+        <div class="fbar"><button type="button" class="btn bp" id="btnSync">Verificar acesso</button>
+          <button type="button" class="btn bs" id="btnLogout">Sair</button></div>
+      </div></div>`;
+    }
+    if (!canOpenTab(S.tab)) S.tab = 'dash';
     const cur = NAV_ITEMS.find((n) => n.id === S.tab) || NAV_ITEMS[0];
     let viewHtml = '';
     if (S.loading) {
       viewHtml = '<div class="card" style="text-align:center;padding:40px"><div class="boot-spinner" style="margin:0 auto 10px"></div>Carregando dados do banco...</div>';
-    } else if (S.tab === 'dash') viewHtml = renderDash();
+    } else if (S.tab === 'dash') viewHtml = isGestao() ? renderDash() : renderVendedor();
     else if (S.tab === 'pdv') viewHtml = renderPdv();
     else if (S.tab === 'clientes') viewHtml = renderClientes();
     else if (S.tab === 'produtos') viewHtml = renderProdutos();
     else if (S.tab === 'fin') viewHtml = renderFin();
     else if (S.tab === 'rotas') viewHtml = renderRotas();
     else if (S.tab === 'wpp') viewHtml = renderWpp();
+    else if (S.tab === 'equipe') viewHtml = renderEquipe();
 
     const empOptions = `
       <option value="ALL" ${S.empresaFilter === 'ALL' ? 'selected' : ''}>Todas as empresas (${S.empresas.length})</option>
@@ -2703,11 +2865,11 @@
           <div>
             <div class="ngrp">Operação</div>
             <div class="nlist">
-              ${NAV_ITEMS.slice(0, 4)
+              ${NAV_ITEMS.slice(0, 4).filter((n) => canOpenTab(n.id))
                 .map(
                   (n) => `
                   <button class="nitem ${S.tab === n.id ? 'on' : ''}" data-go-tab="${n.id}">
-                    <span class="nleft">${ICONS[n.id]}<span>${n.label}</span></span>
+                    <span class="nleft">${ICONS[n.id]}<span>${!isGestao() && n.id === 'pdv' ? 'Venda rápida' : n.label}</span></span>
                     ${n.id === 'produtos' ? `<span class="nbadge">${S.produtos.length}</span>` : ''}
                     ${n.id === 'pdv' && S.pdvCart.length ? `<span class="nbadge">${S.pdvCart.length}</span>` : ''}
                   </button>`
@@ -2716,19 +2878,19 @@
             </div>
           </div>
 
-          <div>
+          ${isGestao() ? `<div>
             <div class="ngrp">Gestão</div>
             <div class="nlist">
-              ${NAV_ITEMS.slice(4)
+              ${NAV_ITEMS.slice(4).filter((n) => canOpenTab(n.id))
                 .map(
                   (n) => `
                   <button class="nitem ${S.tab === n.id ? 'on' : ''}" data-go-tab="${n.id}">
-                    <span class="nleft">${ICONS[n.id]}<span>${n.label}</span></span>
+                    <span class="nleft">${ICONS[n.icon || n.id]}<span>${n.label}</span></span>
                   </button>`
                 )
                 .join('')}
             </div>
-          </div>
+          </div>` : ''}
 
           <div class="sfoot">
             <div><span class="sdot"></span><strong>${esc(S.perfil?.nome || 'Usuário')}</strong> (${esc(S.perfil?.papel || 'equipe')})</div>
@@ -2755,7 +2917,7 @@
           <header class="ios-top">
             <div style="display:flex;align-items:center;gap:8px">
               <img src="${LOGO_URL}" alt="CN" style="height:24px;object-fit:contain" />
-              <h1>${cur.label}</h1>
+              <h1>${!isGestao() && cur.id === 'pdv' ? 'Venda rápida' : cur.label}</h1>
             </div>
             <div class="fbar">
               <button class="btn bs bsm" id="btnSyncMob">↻</button>
@@ -2767,14 +2929,14 @@
         </div>
 
         <!-- Mobile iOS Bottom Tab Bar -->
-        <nav class="ios-tabs" aria-label="Navegação principal">
-          ${['dash', 'pdv', 'clientes', 'produtos', 'fin']
+        <nav class="ios-tabs ${isGestao() ? 'ios-tabs-gestao' : 'ios-tabs-venda'}" aria-label="Navegação principal">
+          ${(isGestao() ? ['dash', 'pdv', 'clientes', 'produtos', 'fin', 'equipe'] : ['dash', 'pdv'])
             .map((id) => {
               const item = NAV_ITEMS.find((n) => n.id === id);
               return `
                 <button class="itab ${S.tab === id ? 'on' : ''}" data-go-tab="${id}">
-                  ${ICONS[id]}
-                  <span>${item.label.replace(' (PDV)', '')}</span>
+                  ${ICONS[item.icon || id]}
+                  <span>${!isGestao() && id === 'pdv' ? 'Venda rápida' : item.label.replace(' (PDV)', '')}</span>
                 </button>`;
             })
             .join('')}
@@ -2861,6 +3023,7 @@
   function bindAppEvents() {
     document.querySelectorAll('[data-go-tab]').forEach((el) => {
       el.addEventListener('click', () => {
+        if (!canOpenTab(el.dataset.goTab)) return;
         if (S.tab !== el.dataset.goTab) S.mostrarValores = false;
         S.tab = el.dataset.goTab;
         if (S.tab !== 'clientes') S.selectedClientId = null;
@@ -2891,6 +3054,27 @@
     };
     $('#btnLogout')?.addEventListener('click', doLogout);
     $('#btnLogoutMob')?.addEventListener('click', doLogout);
+    document.querySelectorAll('[data-editar-perfil]').forEach((form) => {
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!isDono()) return;
+        const btn = form.querySelector('button');
+        btn.disabled = true;
+        const { error } = await sb.rpc('definir_perfil_cn', {
+          p_id: form.dataset.editarPerfil,
+          p_papel: form.elements.papel.value,
+          p_ativo: form.elements.ativo.checked,
+          p_meta: Number(form.elements.meta.value),
+        });
+        if (error) {
+          toast(`Não foi possível salvar o perfil. ${error.message}`);
+          btn.disabled = false;
+          return;
+        }
+        toast('Perfil e meta salvos.');
+        await loadAllData();
+      });
+    });
 
     // Dashboard shortcuts
     $('#btnDashNovoCli')?.addEventListener('click', () =>
@@ -2928,7 +3112,7 @@
         const emp = getEmpresaPdv();
         if (isFariasEmpresa(emp)) {
           const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
-          if (balcao) S.pdvClientId = balcao.id;
+          if (balcao && !S.pdvClientId) S.pdvClientId = balcao.id;
         }
         render();
       });
@@ -2956,6 +3140,7 @@
     const bindPdvCliItems = (root = document) => {
       root.querySelectorAll('[data-pick-pdv-cli]').forEach((b) => {
         b.addEventListener('click', () => {
+          const mudou = S.pdvClientId !== b.dataset.pickPdvCli;
           S.pdvClientId = b.dataset.pickPdvCli;
           S.pdvCliQuery = '';
           S.pdvCliOpen = false;
@@ -2969,6 +3154,7 @@
               S.pdvPrazoCustom = Number(cli.prazo_padrao_dias);
             }
           }
+          if (mudou) carregarPrecosCliente(true);
           render(S.pdvStep === 'itens' ? { id: 'pdvSearch', pos: 0 } : null);
         });
       });
@@ -3077,6 +3263,7 @@
     $('#btnPdvNovoCli')?.addEventListener('click', () =>
       openNewClientModal((c) => {
         S.pdvClientId = c.id;
+        carregarPrecosCliente(true);
         render();
       })
     );
@@ -3106,6 +3293,7 @@
       S.pdvEntrega = e.target.value;
     });
     $('#btnLiberarDono')?.addEventListener('click', () => {
+      if (!isGestao()) return;
       S.pdvOverrideBy = S.perfil?.email || S.perfil?.nome || 'Gestor CN';
       toast('Venda liberada e registrada na auditoria.');
       render();
@@ -3148,8 +3336,13 @@
       });
     });
     $('#btnVenderParaCli')?.addEventListener('click', (e) => {
+      const mudou = S.pdvClientId !== e.currentTarget.dataset.cid;
       S.pdvClientId = e.currentTarget.dataset.cid;
       S.tab = 'pdv';
+      if (mudou) {
+        S.pdvOverrideBy = '';
+        carregarPrecosCliente(true);
+      }
       render();
     });
     $('#btnPagAvulsoCli')?.addEventListener('click', (e) => {
@@ -3157,7 +3350,7 @@
     });
     document.querySelectorAll('[data-pay-venda]').forEach((b) => {
       b.addEventListener('click', () => {
-        const venda = S.vendas.find((v) => v.id === b.dataset.payVenda);
+        const venda = S.vendas.find((v) => v.id === b.dataset.payVenda) || S.vendasReceber.find((v) => v.id === b.dataset.payVenda);
         openPaymentModal({ clienteId: b.dataset.payCli || venda?.cliente_ref_id, venda });
       });
     });
@@ -3184,6 +3377,7 @@
         }
         if (v?.cliente_ref_id) S.pdvClientId = v.cliente_ref_id;
         S.tab = 'pdv';
+        carregarPrecosCliente(true);
         toast('Itens carregados no PDV!');
         render();
       });
@@ -3256,6 +3450,17 @@
         render();
       });
     });
+    document.querySelectorAll('[data-fin-prazo]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.finPrazo = b.dataset.finPrazo;
+        render();
+        $(`[data-fin-prazo="${S.finPrazo}"]`)?.focus();
+      });
+    });
+    $('#btnVincularStone')?.addEventListener('click', () => openModal(`
+      <div class="chead"><h2 class="ctitle">Vincular Stone</h2><button type="button" class="btn bs bsm" data-close-modal>Fechar</button></div>
+      <p class="csub">A conexão da Stone ainda está pendente. Depósitos, agenda e taxas aparecem aqui assim que a conta for vinculada.</p>
+    `));
     $('#btnNovaCp')?.addEventListener('click', openNewContaPagarModal);
     document.querySelectorAll('[data-pagar-cp]').forEach((b) => {
       b.addEventListener('click', async () => {
