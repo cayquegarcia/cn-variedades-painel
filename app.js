@@ -205,6 +205,7 @@
   function openModal(html) {
     const bg = $('#modalBg');
     const box = $('#modalBox');
+    box.classList.remove('mbox-sheet');
     box.innerHTML = html;
     bg.classList.add('open');
     bg.setAttribute('aria-hidden', 'false');
@@ -292,15 +293,28 @@
 
   // ---------- Icons (crisp minimalist SVGs) ----------
   const ICONS = {
-    dash: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>',
-    pdv: '<svg viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/><path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.8a2 2 0 0 0 2-1.6L21 8H7"/></svg>',
-    clientes: '<svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
-    produtos: '<svg viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/></svg>',
-    fin: '<svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>',
-    rotas: '<svg viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/><circle cx="12" cy="10" r="2.5"/></svg>',
-    wpp: '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1.2-5.1A8.5 8.5 0 1 1 21 11.5Z"/></svg>',
-    eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>',
+    dash: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9"/></svg>',
+    pdv: '<svg viewBox="0 0 24 24"><path d="M5.5 7.5h13l-1 12.1a1.5 1.5 0 0 1-1.5 1.4H8a1.5 1.5 0 0 1-1.5-1.4l-1-12.1Z"/><path d="M9 10V6.5a3 3 0 0 1 6 0V10"/></svg>',
+    clientes: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18 14.8c1.9.7 3.2 2.5 3.5 5.2"/></svg>',
+    produtos: '<svg viewBox="0 0 24 24"><path d="M21 7.8 12 3 3 7.8v8.4L12 21l9-4.8V7.8Z"/><path d="m3 7.8 9 4.8 9-4.8"/><path d="M12 12.6V21"/><path d="m7.5 5.4 9 4.8"/></svg>',
+    fin: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9.5h18"/><path d="M16 14.5h1.5"/></svg>',
+    rotas: '<svg viewBox="0 0 24 24"><path d="m9 4-5.4 2.2A1 1 0 0 0 3 7.1v12.4a.5.5 0 0 0 .7.5L9 17.8l6 2.4 5.4-2.2a1 1 0 0 0 .6-.9V4.7a.5.5 0 0 0-.7-.5L15 6.4 9 4Z"/><path d="M9 4v13.8"/><path d="M15 6.4v13.8"/></svg>',
+    wpp: '<svg viewBox="0 0 24 24"><path d="M20.5 11.6a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1.3-4.4A8.5 8.5 0 1 1 20.5 11.6Z"/></svg>',
+    equipe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>',
+    eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    sync: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9L20 8.5"/><path d="M20 4v4.5h-4.5"/></svg>',
+    logout: '<svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16.5 5.5 12 10 7.5"/><path d="M5.5 12H15"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    more: '<svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>',
+    chev: '<svg viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></svg>',
+    store: '<svg viewBox="0 0 24 24"><path d="M4 10v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9"/><path d="M3 6.5 4.5 4h15L21 6.5V8a2.5 2.5 0 0 1-4.5 1.5 2.5 2.5 0 0 1-4.5 0 2.5 2.5 0 0 1-4.5 0A2.5 2.5 0 0 1 3 8V6.5Z"/><path d="M10 20v-5h4v5"/></svg>',
   };
+
+  function iniciais(nome) {
+    const partes = String(nome || 'U').trim().split(/\s+/).filter(Boolean);
+    return ((partes[0]?.[0] || 'U') + (partes.length > 1 ? partes[partes.length - 1][0] : '')).toUpperCase();
+  }
+
 
   // ---------- Auth & Data Loading ----------
   async function fetchAllClientes() {
@@ -4595,15 +4609,60 @@
 
   // ---------- Main Shell Render ----------
   const NAV_ITEMS = [
-    { id: 'dash', label: 'Visão Geral', title: 'Painel CN Variedades', sub: 'Resumo em tempo real da operação' },
-    { id: 'pdv', label: 'Vender (PDV)', title: 'Vender', sub: 'Digite o produto, Enter, a quantidade, e o próximo. O pagamento fica na tela seguinte.' },
+    { id: 'dash', label: 'Visão Geral', short: 'Início', title: 'Painel CN Variedades', sub: 'Resumo em tempo real da operação' },
+    { id: 'pdv', label: 'Vender (PDV)', short: 'Vender', title: 'Vender', sub: 'Digite o produto, Enter, a quantidade, e o próximo. O pagamento fica na tela seguinte.' },
     { id: 'clientes', label: 'Clientes', title: 'Clientes e Crédito', sub: 'Área completa do cliente, compras, bancos e cadastro CPF/CNPJ' },
     { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: '311 itens reais sincronizados do catálogo' },
     { id: 'fin', label: 'Financeiro', title: 'Financeiro e Bancos', sub: 'Contas a receber, depósitos por banco e contas a pagar' },
     { id: 'rotas', label: 'Rotas', title: 'Rotas de Entrega', sub: 'Entregas regionais do Vale do Rio Doce' },
     { id: 'wpp', label: 'WhatsApp', title: 'WhatsApp e Automações', sub: 'Resumo diário das 18h e avisos automáticos' },
-    { id: 'equipe', label: 'Equipe', title: 'Equipe e metas', sub: 'Desempenho diário e acesso da equipe', icon: 'clientes' },
+    { id: 'equipe', label: 'Equipe', title: 'Equipe e metas', sub: 'Desempenho diário e acesso da equipe' },
   ];
+
+  const MOBILE_TABS = ['dash', 'pdv', 'clientes', 'fin'];
+
+  function abrirMenuMais() {
+    const extras = NAV_ITEMS.filter((n) => !MOBILE_TABS.includes(n.id) && canOpenTab(n.id));
+    openModal(`
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-perfil">
+        <span class="avatar avatar-lg">${esc(iniciais(S.perfil?.nome))}</span>
+        <div>
+          <strong>${esc(S.perfil?.nome || 'Usuário')}</strong>
+          <div class="csub">${esc(S.session?.user?.email || '')} · ${esc(S.perfil?.papel || 'equipe')}</div>
+        </div>
+      </div>
+      <div class="ios-group-label">Empresa</div>
+      <label class="sel-wrap sel-wrap-block">${ICONS.store}<select class="sel" id="selEmpresaSheet" aria-label="Empresa">
+        <option value="ALL" ${S.empresaFilter === 'ALL' ? 'selected' : ''}>Todas as empresas (${S.empresas.length})</option>
+        ${S.empresas.map((e) => `<option value="${e.id}" ${S.empresaFilter === e.id ? 'selected' : ''}>${esc(e.nome_fantasia)}</option>`).join('')}
+      </select></label>
+      <div class="ios-group-label">Seções</div>
+      <div class="ios-list">
+        ${extras.map((n) => `
+          <button type="button" class="ios-cell ${S.tab === n.id ? 'on' : ''}" data-sheet-go="${n.id}">
+            <span class="nicon t-${n.id}">${ICONS[n.id]}</span>
+            <span class="ios-cell-label">${esc(n.label)}</span>
+            <span class="ios-cell-chev">${ICONS.chev}</span>
+          </button>`).join('')}
+      </div>
+      <div class="ios-list">
+        <button type="button" class="ios-cell ios-cell-danger" data-sheet-logout>
+          <span class="nicon t-sair">${ICONS.logout}</span>
+          <span class="ios-cell-label">Sair da conta</span>
+        </button>
+      </div>
+      <button type="button" class="btn bs bblock" data-close-modal>Fechar</button>`);
+    $('#modalBox').classList.add('mbox-sheet');
+    $('#selEmpresaSheet')?.addEventListener('change', (e) => {
+      S.empresaFilter = e.target.value;
+      S.prodVendidos = {};
+      closeModal();
+      render();
+      if (S.tab === 'produtos') void carregarMaisVendidos();
+      if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+    });
+  }
 
   function canOpenTab(id) {
     if (!isGestao()) return id === 'pdv';
@@ -4650,19 +4709,19 @@
                 </div>
               </div>
               <div class="tact">
-                <button class="btn bs" id="btnSync">Atualizar</button>
-                <button class="btn bs" id="btnLogout">Sair</button>
+                <button type="button" class="icon-btn" id="btnSync" title="Atualizar" aria-label="Atualizar">${ICONS.sync}</button>
+                <button type="button" class="btn bs" id="btnLogout">${ICONS.logout}Sair</button>
               </div>
             </header>
 
             <header class="ios-top">
-              <div style="display:flex;align-items:center;gap:8px">
-                <img src="${LOGO_URL}" alt="CN" style="height:24px;object-fit:contain" />
+              <div class="ios-title">
+                <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
                 <h1>Venda rápida</h1>
               </div>
-              <div class="fbar">
-                <button class="btn bs bsm" id="btnSyncMob">↻</button>
-                <button class="btn bs bsm" id="btnLogoutMob">Sair</button>
+              <div class="ios-actions">
+                <button type="button" class="icon-btn" id="btnSyncMob" aria-label="Atualizar">${ICONS.sync}</button>
+                <button type="button" class="icon-btn" id="btnLogoutMob" aria-label="Sair da conta">${ICONS.logout}</button>
               </div>
             </header>
 
@@ -4683,15 +4742,11 @@
     return `
       <div class="shell">
         <aside class="side">
-          <div class="lights">
-            <div class="dots"><span class="dr"></span><span class="dy"></span><span class="dg"></span></div>
-            <span class="bdg b-o">AO VIVO</span>
-          </div>
           <div class="bcard">
             <img src="${LOGO_URL}" alt="CN Variedades" />
             <div>
               <div class="bcard-title">CN Variedades</div>
-              <div class="bcard-sub">Painel de Gestão</div>
+              <div class="bcard-sub"><span class="sdot"></span>Painel ao vivo</div>
             </div>
           </div>
 
@@ -4702,7 +4757,7 @@
                 .map(
                   (n) => `
                   <button class="nitem ${S.tab === n.id ? 'on' : ''}" data-go-tab="${n.id}">
-                    <span class="nleft">${ICONS[n.id]}<span>${!isGestao() && n.id === 'pdv' ? 'Venda rápida' : n.label}</span></span>
+                    <span class="nleft"><span class="nicon t-${n.id}">${ICONS[n.id]}</span><span>${!isGestao() && n.id === 'pdv' ? 'Venda rápida' : n.label}</span></span>
                     ${n.id === 'produtos' ? `<span class="nbadge">${S.produtos.length}</span>` : ''}
                     ${n.id === 'pdv' && S.pdvCart.length ? `<span class="nbadge">${S.pdvCart.length}</span>` : ''}
                   </button>`
@@ -4718,17 +4773,17 @@
                 .map(
                   (n) => `
                   <button class="nitem ${S.tab === n.id ? 'on' : ''}" data-go-tab="${n.id}">
-                    <span class="nleft">${ICONS[n.icon || n.id]}<span>${n.label}</span></span>
+                    <span class="nleft"><span class="nicon t-${n.id}">${ICONS[n.id]}</span><span>${n.label}</span></span>
                   </button>`
                 )
                 .join('')}
             </div>
           </div>` : ''}
 
-          <div class="sfoot">
-            <div><span class="sdot"></span><strong>${esc(S.perfil?.nome || 'Usuário')}</strong> (${esc(S.perfil?.papel || 'equipe')})</div>
-            <div style="font-size:10px;word-break:break-all">${esc(S.session?.user?.email || '')}</div>
-            <button class="btn bs bsm bblock" id="btnLogout">Sair da conta</button>
+          <div class="sfoot" title="${esc(S.session?.user?.email || '')}">
+            <span class="avatar">${esc(iniciais(S.perfil?.nome))}</span>
+            <span class="sfoot-info"><strong>${esc(S.perfil?.nome || 'Usuário')}</strong><span>${esc(S.perfil?.papel || 'equipe')}</span></span>
+            <button type="button" class="icon-btn icon-btn-sm" id="btnLogout" title="Sair da conta" aria-label="Sair da conta">${ICONS.logout}</button>
           </div>
         </aside>
 
@@ -4740,21 +4795,21 @@
               <div class="sub">${cur.sub}</div>
             </div>
             <div class="tact">
-              <select class="sel" id="selEmpresa">${empOptions}</select>
-              <button class="btn bs" id="btnSync">Atualizar</button>
-              <button class="btn bp" data-go-tab="pdv">+ Nova venda</button>
+              <label class="sel-wrap" title="Filtrar por empresa">${ICONS.store}<select class="sel" id="selEmpresa" aria-label="Empresa">${empOptions}</select></label>
+              <button type="button" class="icon-btn" id="btnSync" title="Atualizar dados" aria-label="Atualizar dados">${ICONS.sync}</button>
+              <button type="button" class="btn bp" data-go-tab="pdv">${ICONS.plus}Nova venda</button>
             </div>
           </header>
 
           <!-- Mobile iOS Header -->
           <header class="ios-top">
-            <div style="display:flex;align-items:center;gap:8px">
-              <img src="${LOGO_URL}" alt="CN" style="height:24px;object-fit:contain" />
-              <h1>${!isGestao() && cur.id === 'pdv' ? 'Venda rápida' : cur.label}</h1>
+            <div class="ios-title">
+              <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
+              <h1>${cur.id === 'dash' ? 'Início' : cur.id === 'pdv' ? 'Vender' : cur.label}</h1>
             </div>
-            <div class="fbar">
-              <button class="btn bs bsm" id="btnSyncMob">↻</button>
-              <button class="btn bs bsm" id="btnLogoutMob">Sair</button>
+            <div class="ios-actions">
+              <button type="button" class="icon-btn" id="btnSyncMob" aria-label="Atualizar">${ICONS.sync}</button>
+              <button type="button" class="avatar avatar-btn" id="btnContaMob" aria-label="Conta e mais opções">${esc(iniciais(S.perfil?.nome))}</button>
             </div>
           </header>
 
@@ -4762,17 +4817,21 @@
         </div>
 
         <!-- Mobile iOS Bottom Tab Bar -->
-        <nav class="ios-tabs ${isGestao() ? 'ios-tabs-gestao' : 'ios-tabs-venda'}" aria-label="Navegação principal">
-          ${(isGestao() ? ['dash', 'pdv', 'clientes', 'produtos', 'fin', 'equipe'] : ['dash', 'pdv'])
+        <nav class="ios-tabs" aria-label="Navegação principal">
+          ${MOBILE_TABS.filter((id) => canOpenTab(id))
             .map((id) => {
               const item = NAV_ITEMS.find((n) => n.id === id);
               return `
-                <button class="itab ${S.tab === id ? 'on' : ''}" data-go-tab="${id}">
-                  ${ICONS[item.icon || id]}
-                  <span>${!isGestao() && id === 'pdv' ? 'Venda rápida' : item.label.replace(' (PDV)', '')}</span>
+                <button type="button" class="itab ${S.tab === id ? 'on' : ''}" data-go-tab="${id}" ${S.tab === id ? 'aria-current="page"' : ''}>
+                  ${ICONS[id]}
+                  <span>${item.short || item.label}</span>
                 </button>`;
             })
             .join('')}
+          <button type="button" class="itab ${MOBILE_TABS.includes(S.tab) ? '' : 'on'}" id="btnMaisMob">
+            ${ICONS.more}
+            <span>Mais</span>
+          </button>
         </nav>
       </div>`;
   }
@@ -4787,6 +4846,12 @@
     }
     root.innerHTML = renderApp();
     bindAppEvents();
+    document.querySelectorAll('.subtabs').forEach((barra) => {
+      const ativo = barra.querySelector('.on');
+      if (ativo && barra.scrollWidth > barra.clientWidth) {
+        barra.scrollLeft = Math.max(0, ativo.offsetLeft - barra.offsetLeft - barra.clientWidth / 2 + ativo.clientWidth / 2);
+      }
+    });
 
     if (focusInfo && focusInfo.id) {
       const el = document.getElementById(focusInfo.id);
@@ -4825,20 +4890,26 @@
     });
   }
 
+  function goTab(id) {
+    if (!canOpenTab(id)) return;
+    if (S.tab !== id) S.mostrarValores = false;
+    const mudou = S.tab !== id;
+    S.tab = id;
+    if (S.tab !== 'clientes') S.selectedClientId = null;
+    if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
+    render();
+    if (mudou) window.scrollTo(0, 0);
+    if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
+    if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+    if (S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
+  }
+
   function bindAppEvents() {
     document.querySelectorAll('[data-go-tab]').forEach((el) => {
-      el.addEventListener('click', () => {
-        if (!canOpenTab(el.dataset.goTab)) return;
-        if (S.tab !== el.dataset.goTab) S.mostrarValores = false;
-        S.tab = el.dataset.goTab;
-        if (S.tab !== 'clientes') S.selectedClientId = null;
-        if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
-        render();
-        if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
-        if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
-        if (S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
-      });
+      el.addEventListener('click', () => goTab(el.dataset.goTab));
     });
+    $('#btnMaisMob')?.addEventListener('click', abrirMenuMais);
+    $('#btnContaMob')?.addEventListener('click', abrirMenuMais);
     $('#btnMostrarValores')?.addEventListener('click', () => {
       S.mostrarValores = !S.mostrarValores;
       render({ id: 'btnMostrarValores' });
@@ -5698,7 +5769,19 @@
     }
   }
 
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', async (e) => {
+    const irPara = e.target.closest('[data-sheet-go]');
+    if (irPara) {
+      closeModal();
+      goTab(irPara.dataset.sheetGo);
+      return;
+    }
+    if (e.target.closest('[data-sheet-logout]')) {
+      closeModal();
+      await sb.auth.signOut();
+      toast('Você saiu da conta.');
+      return;
+    }
     if (e.target.closest('[data-close-modal]')) {
       closeModal();
       focusPdvSearchSoon();

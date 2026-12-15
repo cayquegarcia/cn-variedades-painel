@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cn-painel-v13';
+const CACHE_NAME = 'cn-painel-v14';
 const SHELL_ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.json'];
 
 self.addEventListener('install', (event) => {
