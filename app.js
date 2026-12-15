@@ -83,7 +83,8 @@
     // Clientes state
     cliQuery: '',
     selectedClientId: null,
-    cliSubTab: 'compras', // compras | pagamentos | aberto | cadastro
+    cliSubTab: 'compras', // compras | pagamentos | aberto | precos | cadastro
+    cliPrecos: { clienteId: null, itens: [], carregando: false },
 
     // Produtos state
     prodQuery: '',
@@ -94,8 +95,12 @@
     prodVendidos: {},
 
     // Financeiro state
-    finSubTab: 'receber', // receber | bancos | pagar | fornecedores | entrada | cheques | contas | stone | vendas
+    finSubTab: 'caixa', // caixa | receber | bancos | pagar | fornecedores | entrada | cheques | pix_dia | contas | stone | vendas
     finPrazo: '30',
+    receberBusca: '',
+    finCaixaData: '',
+    finCaixaEmpresaId: 'ALL',
+    finCaixa: { dados: null, carregando: false, erro: '' },
     finVendasPrazo: '30',
     finVendasDias: 30,
     finVendas: { dados: [], carregando: false, erro: false },
@@ -412,8 +417,10 @@
         const balcao = S.clientes.find((c) => c.nome.toLowerCase().includes('consumidor final'));
         S.pdvClientId = balcao?.id || '';
       }
+      if (!S.finCaixaData) S.finCaixaData = addDaysIso(0);
       if (isGestao() && S.tab === 'produtos') void carregarMaisVendidos();
       if (isGestao() && S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+      if (isGestao() && S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
     } catch (err) {
       console.error(err);
       toast('Erro ao carregar dados do banco. Tente atualizar.');
@@ -443,6 +450,8 @@
         S.mostrarValores = false;
         S.prodVendidos = {};
         S.finVendas = { dados: [], carregando: false, erro: false };
+        S.finCaixa = { dados: null, carregando: false, erro: '' };
+        S.cliPrecos = { clienteId: null, itens: [], carregando: false };
       }
       if (session?.user && session.user.id !== prevId) {
         setTimeout(() => {
@@ -951,23 +960,17 @@
           defaultValor: val,
           onSave: async (listaCheques) => {
             const totalCheques = listaCheques.reduce((s, c) => s + Number(c.valor || 0), 0);
-            const { error: errPag } = await sb.rpc('registrar_pagamento_cliente_cn', {
+            const { error: errPag } = await sb.rpc('registrar_pagamento_cliente_v2_cn', {
               p_cliente_ref_id: clienteId || null,
               p_venda_id: venda ? venda.id : null,
-              p_referencia: ref || `Cheque(s) recebido(s)`,
+              p_referencia: ref || 'Cheque(s) recebido(s)',
               p_valor: totalCheques > 0 ? totalCheques : val,
               p_forma: 'Cheque',
               p_banco_depositado: 'Cheques em Caixa',
+              p_cheques: listaCheques,
+              p_empresa_id: venda?.empresa_id || getEmpresaAtiva().id || null,
             });
             if (errPag) throw errPag;
-            const { error: errChq } = await sb.rpc('registrar_cheques_cn', {
-              p_cheques: listaCheques,
-              p_cliente_ref_id: clienteId || null,
-              p_cliente_nome: cli?.nome || venda?.cliente_nome || '',
-              p_venda_id: venda ? venda.id : null,
-              p_empresa_id: getEmpresaAtiva().id,
-            });
-            if (errChq) throw errChq;
             closeModal();
             toast(`${listaCheques.length} ${listaCheques.length === 1 ? 'cheque registrado' : 'cheques registrados'} em caixa e pagamento baixado!`);
             await loadAllData();
@@ -979,13 +982,15 @@
       btn.disabled = true;
       btn.textContent = 'Registrando...';
       try {
-        const { error } = await sb.rpc('registrar_pagamento_cliente_cn', {
+        const { error } = await sb.rpc('registrar_pagamento_cliente_v2_cn', {
           p_cliente_ref_id: clienteId || null,
           p_venda_id: venda ? venda.id : null,
           p_referencia: ref,
           p_valor: val,
           p_forma: forma.value,
           p_banco_depositado: forma.value === 'Dinheiro' ? DINHEIRO_EM_CAIXA : banco.value,
+          p_cheques: null,
+          p_empresa_id: venda?.empresa_id || getEmpresaAtiva().id || null,
         });
         if (error) throw error;
         closeModal();
@@ -996,6 +1001,201 @@
         toast(`Erro ao registrar pagamento: ${err.message}`);
         btn.disabled = false;
         btn.textContent = 'Confirmar recebimento';
+      }
+    });
+  }
+
+  // ---------- Cancelar / Estornar Venda Modal ----------
+  function openCancelarVendaModal(venda) {
+    if (!isGestao() || !venda || venda.status === 'Cancelado') return;
+    const isSaldoAnt = venda.origem === 'saldo_anterior';
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Cancelar ${isSaldoAnt ? 'saldo em aberto' : 'venda'} ${esc(venda.numero_pedido)}</div>
+          <div class="csub">${esc(venda.cliente_nome)} · ${fmtMoney(venda.total)} · ${esc(venda.forma_pagamento)}</div>
+        </div>
+        <button class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <div class="guard" style="margin-bottom:12px">
+        <strong>O que o painel vai desfazer automaticamente:</strong>
+        <div class="csub" style="margin-top:4px;color:inherit">
+          ${isSaldoAnt ? '• Retirar este valor do saldo em aberto e do limite usado do cliente.' : '• Devolver todas as peças deste pedido ao estoque.'}
+          ${venda.forma_pagamento === 'A prazo' && !isSaldoAnt ? '<br>• Liberar o limite de crédito usado pelo cliente.' : ''}
+          ${venda.forma_pagamento === 'Cheque' ? '<br>• Cancelar os cheques desta venda que ainda estiverem em caixa.' : ''}
+          ${venda.forma_pagamento === 'Pix' ? '<br>• Estornar o valor abatido na fila do Pix do dia (quando vinculada).' : ''}
+          <br>• Registrar o cancelamento no histórico de auditoria com seu nome e o motivo.
+        </div>
+      </div>
+      <form id="frmCancelVenda" style="display:flex;flex-direction:column;gap:11px">
+        <div class="field">
+          <label for="cvMotivo">Motivo do cancelamento *</label>
+          <input class="inp" id="cvMotivo" required maxlength="240" placeholder="Ex.: cliente desistiu, forma de pagamento lançada errada, venda de teste..." />
+        </div>
+        <div class="fbar" style="justify-content:flex-end">
+          <button type="button" class="btn bs" data-close-modal>Voltar</button>
+          <button type="submit" class="btn bp" id="btnConfirmCancelVenda">Confirmar cancelamento</button>
+        </div>
+      </form>
+    `);
+    setTimeout(() => $('#cvMotivo')?.focus(), 30);
+    $('#frmCancelVenda')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const motivo = $('#cvMotivo').value.trim();
+      if (!motivo) return;
+      const btn = $('#btnConfirmCancelVenda');
+      btn.disabled = true;
+      btn.textContent = 'Cancelando...';
+      try {
+        const { data, error } = await sb.rpc('cancelar_venda_cn', {
+          p_venda_id: venda.id,
+          p_motivo: motivo,
+        });
+        if (error) throw error;
+        closeModal();
+        const extra = [];
+        if (data?.pecas_devolvidas > 0) extra.push(`${data.pecas_devolvidas} peça(s) devolvida(s) ao estoque`);
+        if (data?.cheques_cancelados > 0) extra.push(`${data.cheques_cancelados} cheque(s) cancelado(s)`);
+        toast(`Pedido ${venda.numero_pedido} cancelado${extra.length ? ' (' + extra.join(' · ') + ')' : ''}.`);
+        await loadAllData();
+      } catch (err) {
+        console.error(err);
+        toast(`Não foi possível cancelar: ${err.message}`);
+        btn.disabled = false;
+        btn.textContent = 'Confirmar cancelamento';
+      }
+    });
+  }
+
+  // ---------- Lançar Saldo Anterior a Receber (Frente 3) ----------
+  function openSaldoReceberModal(clienteIdPre = '') {
+    if (!isGestao()) return;
+    let selectedCliId = clienteIdPre || '';
+    const cliPre = selectedCliId ? S.clientes.find((c) => c.id === selectedCliId) : null;
+    const empPadrao = S.empresas.find((e) => !isFariasEmpresa(e)) || S.empresas[0];
+
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Lançar saldo em aberto (sistema antigo)</div>
+          <div class="csub">Registra o que o cliente já devia antes do painel, sem alterar estoque nem vendas do dia</div>
+        </div>
+        <button class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <form id="frmSaldoRec" style="display:flex;flex-direction:column;gap:11px">
+        <div class="field">
+          <label for="srCliBusca">Cliente *</label>
+          <input class="inp" id="srCliBusca" autocomplete="off" placeholder="Digite o nome ou CPF/CNPJ do cliente..." value="${esc(cliPre?.nome || '')}" />
+          <div id="srCliSelTag" class="csub" style="margin-top:4px">
+            ${cliPre ? `Selecionado: <strong>${esc(cliPre.nome)}</strong>${cliPre.cpf_cnpj ? ' · ' + esc(cliPre.cpf_cnpj) : ''}` : 'Escolha o cliente na lista abaixo'}
+          </div>
+          <div id="srCliLista" class="entrada-suggest" style="display:none"></div>
+        </div>
+        <div class="fgrid2">
+          <div class="field">
+            <label for="srEmpresa">Empresa</label>
+            <select class="inp" id="srEmpresa">
+              ${S.empresas.map((e) => `<option value="${esc(e.id)}" ${e.id === empPadrao?.id ? 'selected' : ''}>${esc(e.nome_fantasia)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="srValor">Valor em aberto (R$) *</label>
+            <input class="inp" id="srValor" type="number" step="0.01" min="0.01" required placeholder="0.00" />
+          </div>
+        </div>
+        <div class="fgrid2">
+          <div class="field">
+            <label for="srVenc">Data de vencimento *</label>
+            <input class="inp" id="srVenc" type="date" required value="${addDaysIso(30)}" />
+            <span class="csub">Se a data já passou, entra automaticamente como Vencido.</span>
+          </div>
+          <div class="field">
+            <label for="srRef">Referência / Observação</label>
+            <input class="inp" id="srRef" maxlength="160" placeholder="Ex.: NF 412, caderno antigo, saldo março..." />
+          </div>
+        </div>
+        <div class="fbar" style="justify-content:flex-end;margin-top:4px">
+          <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+          <button type="submit" class="btn bp" id="btnSalvarSaldoRec">Lançar em Contas a receber</button>
+        </div>
+      </form>
+    `);
+
+    const buscaInp = $('#srCliBusca');
+    const listaEl = $('#srCliLista');
+    const tagEl = $('#srCliSelTag');
+    const renderSugestoes = () => {
+      const q = buscaInp.value.trim().toLowerCase();
+      const qDig = onlyDigits(q);
+      if (!q) {
+        listaEl.style.display = 'none';
+        listaEl.innerHTML = '';
+        return;
+      }
+      const matches = S.clientes
+        .filter((c) =>
+          c.nome.toLowerCase().includes(q) ||
+          (c.razao_social || '').toLowerCase().includes(q) ||
+          (qDig && onlyDigits(c.cpf_cnpj || '').includes(qDig))
+        )
+        .slice(0, 8);
+      if (!matches.length) {
+        listaEl.style.display = 'block';
+        listaEl.innerHTML = '<div class="csub" style="padding:8px 10px">Nenhum cliente encontrado.</div>';
+        return;
+      }
+      listaEl.style.display = 'block';
+      listaEl.innerHTML = matches
+        .map((c) => `
+          <button type="button" data-sr-pick="${esc(c.id)}">
+            <span><strong>${esc(c.nome)}</strong>${c.cidade ? ` <span class="csub">· ${esc(c.cidade)}</span>` : ''}</span>
+            <span class="csub">${esc(c.cpf_cnpj || '')}</span>
+          </button>`)
+        .join('');
+      listaEl.querySelectorAll('[data-sr-pick]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const picked = S.clientes.find((x) => x.id === b.dataset.srPick);
+          if (!picked) return;
+          selectedCliId = picked.id;
+          buscaInp.value = picked.nome;
+          tagEl.innerHTML = `Selecionado: <strong>${esc(picked.nome)}</strong>${picked.cpf_cnpj ? ' · ' + esc(picked.cpf_cnpj) : ''}`;
+          listaEl.style.display = 'none';
+        });
+      });
+    };
+    buscaInp?.addEventListener('input', () => {
+      selectedCliId = '';
+      tagEl.textContent = 'Escolha o cliente na lista abaixo';
+      renderSugestoes();
+    });
+
+    $('#frmSaldoRec')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!selectedCliId) {
+        toast('Selecione um cliente na lista antes de salvar.');
+        buscaInp?.focus();
+        return;
+      }
+      const btn = $('#btnSalvarSaldoRec');
+      btn.disabled = true;
+      btn.textContent = 'Salvando...';
+      try {
+        const { data, error } = await sb.rpc('lancar_saldo_receber_cn', {
+          p_empresa_id: $('#srEmpresa').value || null,
+          p_cliente_ref_id: selectedCliId,
+          p_valor: parseFloat($('#srValor').value) || 0,
+          p_data_vencimento: $('#srVenc').value,
+          p_referencia: $('#srRef').value.trim(),
+        });
+        if (error) throw error;
+        closeModal();
+        toast(`Saldo anterior ${data?.numero_pedido || ''} lançado (${data?.status || 'Em aberto'})!`);
+        await loadAllData();
+      } catch (err) {
+        console.error(err);
+        toast(`Erro ao lançar saldo: ${err.message}`);
+        btn.disabled = false;
+        btn.textContent = 'Lançar em Contas a receber';
       }
     });
   }
@@ -2333,40 +2533,25 @@
         p_entrega_tipo: S.pdvEntrega,
         p_autorizado_por: S.pdvOverrideBy || null,
         p_itens: S.pdvCart.map((it) => ({ codigo: it.codigo, qtd: it.qtd, preco: it.preco })),
+        p_cheques: S.pdvForma === 'Cheque' ? S.pdvCheques : null,
+        p_pix_id: S.pdvForma === 'Pix' && S.pdvPixAtual?.id ? S.pdvPixAtual.id : null,
       };
       const { data, error } = rascunho
-        ? await sb.rpc('finalizar_rascunho_venda_cn', {
+        ? await sb.rpc('finalizar_rascunho_venda_v2_cn', {
             ...argumentos, p_rascunho_id: rascunho.id, p_rascunho_versao: rascunho.versao,
           })
-        : await sb.rpc('fechar_venda_cn', argumentos);
+        : await sb.rpc('fechar_venda_v2_cn', argumentos);
       if (error) throw error;
-
-      if (S.pdvForma === 'Cheque' && S.pdvCheques.length) {
-        const { error: chqErr } = await sb.rpc('registrar_cheques_cn', {
-          p_cheques: S.pdvCheques,
-          p_cliente_ref_id: cli ? cli.id : null,
-          p_cliente_nome: cli ? cli.nome : 'Consumidor Final',
-          p_venda_id: data?.id || null,
-          p_empresa_id: emp.id || null,
-        });
-        if (chqErr) {
-          console.error(chqErr);
-          toast(`Venda ${data.numero_pedido} fechada, mas houve erro ao salvar os cheques: ${chqErr.message}`);
-        }
-      }
-
-      if (S.pdvForma === 'Pix' && S.pdvPixAtual?.id) {
-        const { total } = pdvTotals();
-        await sb.rpc('registrar_uso_pix_dia_cn', {
-          p_pix_id: S.pdvPixAtual.id,
-          p_valor: Number(total || 0),
-        });
-      }
 
       if (rascunho) S.pdvRascunhos = S.pdvRascunhos.filter((r) => r.id !== rascunho.id);
       resetPdvPedido();
       S.pdvClientId = '';
-      toast(`Venda ${data.numero_pedido} fechada! Estoque atualizado.`);
+      const detalheToast = data?.cheques_registrados > 0
+        ? ` ${data.cheques_registrados} ${data.cheques_registrados === 1 ? 'cheque em caixa' : 'cheques em caixa'} e estoque atualizado.`
+        : data?.pix_registrado
+          ? ' Pix do dia e estoque atualizados.'
+          : ' Estoque atualizado.';
+      toast(`Venda ${data.numero_pedido} fechada!${detalheToast}`);
       await loadAllData();
       if (data?.id) openReceiptModal(data.id);
     } catch (err) {
@@ -2420,7 +2605,7 @@
       </button>
       <section class="card">
         <h2 class="ctitle">Minhas vendas de hoje</h2>
-        ${S.vendas.filter((v) => isToday(v.fechada_em)).map((v) => `
+        ${S.vendas.filter((v) => isToday(v.fechada_em) && v.status !== 'Cancelado' && v.origem !== 'saldo_anterior').map((v) => `
           <div class="lrow">
             <div><strong>${esc(v.cliente_nome)}</strong><div class="csub">${esc(v.numero_pedido)}</div></div>
             <div class="fbar"><strong>${fmtMoney(v.total)}</strong><button type="button" class="btn bs bsm" data-receipt="${esc(v.id)}">Nota</button></div>
@@ -2545,12 +2730,13 @@
         ? S.vendas
         : S.vendas.filter((v) => v.empresa_id === S.empresaFilter);
 
-    const vendasHoje = vendas.filter((v) => isToday(v.fechada_em));
+    const vendasAtivas = vendas.filter((v) => v.status !== 'Cancelado' && v.origem !== 'saldo_anterior');
+    const vendasHoje = vendasAtivas.filter((v) => isToday(v.fechada_em));
     const totalHoje = vendasHoje.reduce((s, v) => s + Number(v.total || 0), 0);
-    const emAbertoVendas = vendas.filter((v) => v.status === 'Em aberto');
+    const emAbertoVendas = vendas.filter((v) => v.status === 'Em aberto' || v.status === 'Vencido');
     const totalAberto = emAbertoVendas.reduce((s, v) => s + Number(v.total || 0), 0);
     const totalRecebidoPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
-    const totalVista = vendas
+    const totalVista = vendasAtivas
       .filter((v) => v.forma_pagamento !== 'A prazo')
       .reduce((s, v) => s + Number(v.total || 0), 0);
     const caixaTotal = totalRecebidoPags + totalVista;
@@ -2651,13 +2837,14 @@
                     (v) => `
                   <div class="lrow">
                     <div>
-                      <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)}</div>
-                      <div class="csub">${fmtDateTimeBr(v.fechada_em)} · ${esc(v.forma_pagamento)}${v.prazo_dias > 0 ? ' (' + v.prazo_dias + 'd · venc. ' + fmtDateBr(v.data_vencimento) + ')' : ''}</div>
+                      <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                      <div class="csub">${fmtDateTimeBr(v.fechada_em)} · ${esc(v.forma_pagamento)}${v.prazo_dias > 0 ? ' (' + v.prazo_dias + 'd · venc. ' + fmtDateBr(v.data_vencimento) + ')' : ''}${v.status === 'Cancelado' && v.motivo_cancelamento ? ' · Motivo: ' + esc(v.motivo_cancelamento) : ''}</div>
                     </div>
                     <div class="fbar">
-                      <span class="bdg ${v.status === 'Pago' ? 'b-g' : 'b-a'}">${esc(v.status)}</span>
-                      <strong>${fmtMoney(v.total)}</strong>
+                      <span class="bdg ${v.status === 'Pago' ? 'b-g' : v.status === 'Cancelado' || v.status === 'Vencido' ? 'b-r' : 'b-a'}">${esc(v.status)}</span>
+                      <strong${v.status === 'Cancelado' ? ' style="text-decoration:line-through;color:var(--mut)"' : ''}>${fmtMoney(v.total)}</strong>
                       <button class="btn bs bsm" data-receipt="${v.id}">½ A4 / WPP</button>
+                      ${isGestao() && v.status !== 'Cancelado' ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                     </div>
                   </div>`
                   )
@@ -3066,14 +3253,44 @@
       </section>`;
   }
 
+  let pedidoPrecosFicha = 0;
+  async function carregarPrecosFichaCliente(clienteId) {
+    if (!clienteId || !isGestao()) return;
+    const reqId = ++pedidoPrecosFicha;
+    S.cliPrecos = { clienteId, itens: [], carregando: true };
+    render();
+    try {
+      const { data, error } = await sb.rpc('precos_cliente_cn', { p_cliente: clienteId });
+      if (reqId !== pedidoPrecosFicha || S.selectedClientId !== clienteId) return;
+      if (error) throw error;
+      const itens = (data || []).map((row) => {
+        const prod = S.produtos.find((p) => p.codigo === row.codigo);
+        return {
+          codigo: row.codigo,
+          nome: prod?.nome || row.codigo,
+          preco_praticado: Number(row.preco || 0),
+          preco_tabela: Number(prod?.preco || 0),
+          data: row.data || null,
+        };
+      });
+      S.cliPrecos = { clienteId, itens, carregando: false };
+    } catch (err) {
+      if (reqId !== pedidoPrecosFicha) return;
+      console.error(err);
+      S.cliPrecos = { clienteId, itens: [], carregando: false };
+    }
+    render();
+  }
+
   function renderClientDetail(cli) {
     const sem = getSemaforo(cli);
     const lim = Number(cli.limite_credito || 0);
     const usado = Number(cli.valor_usado || 0);
     const disp = Math.max(0, lim - usado);
+    const hojeIso = addDaysIso(0);
 
     const vendasCli = S.vendas.filter((v) => v.cliente_ref_id === cli.id);
-    const abertasCli = vendasCli.filter((v) => v.status === 'Em aberto');
+    const abertasCli = vendasCli.filter((v) => v.status === 'Em aberto' || v.status === 'Vencido');
     const pagsCli = S.pagamentos.filter((p) => p.cliente_ref_id === cli.id);
 
     const phoneDigits = onlyDigits(cli.whatsapp || cli.telefone || '');
@@ -3088,18 +3305,22 @@
         ? vendasCli
             .map((v) => {
               const its = S.vendaItensByVenda[v.id] || [];
+              const cancelada = v.status === 'Cancelado';
+              const vencida = v.status === 'Vencido' || (v.status === 'Em aberto' && v.data_vencimento && v.data_vencimento < hojeIso);
               return `
                 <div class="lrow">
                   <div>
-                    <div style="font-weight:700">${esc(v.numero_pedido)} · ${fmtDateTimeBr(v.fechada_em)}</div>
-                    <div class="csub">${esc(v.forma_pagamento)}${v.prazo_dias > 0 ? ' · ' + v.prazo_dias + ' dias (venc. ' + fmtDateBr(v.data_vencimento) + ')' : ''} · ${its.length} ${its.length === 1 ? 'item' : 'itens'}</div>
+                    <div style="font-weight:700">${esc(v.numero_pedido)} · ${fmtDateTimeBr(v.fechada_em)}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                    <div class="csub">${esc(v.forma_pagamento)}${v.prazo_dias > 0 ? ' · ' + v.prazo_dias + ' dias (venc. ' + fmtDateBr(v.data_vencimento) + ')' : ''}${v.origem === 'saldo_anterior' ? (v.observacoes ? ' · ' + esc(v.observacoes) : '') : ` · ${its.length} ${its.length === 1 ? 'item' : 'itens'}`}</div>
                     ${its.length ? `<div class="csub">${its.map((i) => `${i.qtd}x ${esc(i.produto_nome)}`).join(', ')}</div>` : ''}
+                    ${cancelada && v.motivo_cancelamento ? `<div class="csub" style="color:var(--red)">Cancelado: ${esc(v.motivo_cancelamento)}${v.cancelada_por ? ' (' + esc(v.cancelada_por) + ')' : ''}</div>` : ''}
                   </div>
                   <div class="fbar">
-                    <span class="bdg ${v.status === 'Pago' ? 'b-g' : 'b-a'}">${esc(v.status)}</span>
-                    <strong>${fmtMoney(v.total)}</strong>
-                    <button class="btn bs bsm" data-receipt="${v.id}">½ A4 / PDF / WPP</button>
-                    <button class="btn bg bsm" data-repeat-venda="${v.id}">Repetir</button>
+                    <span class="bdg ${v.status === 'Pago' ? 'b-g' : cancelada || vencida ? 'b-r' : 'b-a'}">${vencida && !cancelada ? 'Vencido' : esc(v.status)}</span>
+                    <strong${cancelada ? ' style="text-decoration:line-through;color:var(--mut)"' : ''}>${fmtMoney(v.total)}</strong>
+                    ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4 / PDF / WPP</button>` : ''}
+                    ${!cancelada && its.length ? `<button class="btn bg bsm" data-repeat-venda="${v.id}">Repetir</button>` : ''}
+                    ${isGestao() && !cancelada ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                   </div>
                 </div>`;
             })
@@ -3126,21 +3347,47 @@
     } else if (S.cliSubTab === 'aberto') {
       tabBody = abertasCli.length
         ? abertasCli
-            .map(
-              (v) => `
+            .map((v) => {
+              const vencida = v.status === 'Vencido' || (v.data_vencimento && v.data_vencimento < hojeIso);
+              return `
               <div class="lrow">
                 <div>
-                  <div style="font-weight:700">${esc(v.numero_pedido)} · Vence em ${fmtDateBr(v.data_vencimento)}</div>
-                  <div class="csub">Compra em ${fmtDateBr(v.fechada_em)} · Prazo ${v.prazo_dias} dias</div>
+                  <div style="font-weight:700">${esc(v.numero_pedido)} · Vence em ${fmtDateBr(v.data_vencimento)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                  <div class="csub">${v.origem === 'saldo_anterior' ? esc(v.observacoes || 'Saldo migrado do sistema antigo') : `Compra em ${fmtDateBr(v.fechada_em)} · Prazo ${v.prazo_dias} dias`}</div>
                 </div>
                 <div class="fbar">
                   <strong>${fmtMoney(v.total)}</strong>
                   <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa</button>
+                  ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join('')
         : '<div class="empty">Nenhuma nota em aberto para este cliente. Tudo em dia!</div>';
+    } else if (S.cliSubTab === 'precos') {
+      const carregando = S.cliPrecos.carregando && S.cliPrecos.clienteId === cli.id;
+      const itens = S.cliPrecos.clienteId === cli.id ? S.cliPrecos.itens : [];
+      tabBody = carregando
+        ? '<div class="empty">Consultando últimos preços praticados...</div>'
+        : itens.length
+          ? `<div class="csub" style="margin-bottom:8px">Último preço cobrado deste cliente em cada produto no painel (aplicado automaticamente ao abrir nova venda).</div>` +
+            itens
+              .map((it) => {
+                const diff = it.preco_tabela > 0 ? it.preco_praticado - it.preco_tabela : 0;
+                return `
+                  <div class="lrow">
+                    <div>
+                      <div style="font-weight:700">${esc(it.nome)}</div>
+                      <div class="csub">Cód. ${esc(it.codigo)}${it.data ? ' · Última venda em ' + fmtDateBr(it.data) : ''}${it.preco_tabela > 0 ? ' · Tabela: ' + fmtMoney(it.preco_tabela) : ''}</div>
+                    </div>
+                    <div class="fbar">
+                      ${Math.abs(diff) >= 0.01 ? `<span class="bdg ${diff < 0 ? 'b-a' : 'b-g'}">${diff < 0 ? 'Negociado' : 'Acima tabela'}</span>` : ''}
+                      <strong>${fmtMoney(it.preco_praticado)}</strong>
+                    </div>
+                  </div>`;
+              })
+              .join('')
+          : '<div class="empty">Ainda não há histórico de preços registrados no painel para este cliente. Assim que fechar a primeira venda, o último preço de cada produto aparece aqui.</div>';
     } else {
       tabBody = `
         <form id="frmEditCli" style="display:flex;flex-direction:column;gap:10px">
@@ -3183,6 +3430,7 @@
         <div class="fbar">
           <button class="btn bp" id="btnVenderParaCli" data-cid="${cli.id}">+ Vender para este cliente</button>
           <button class="btn bwa" id="btnPagAvulsoCli" data-cid="${cli.id}">Registrar pagamento</button>
+          ${isGestao() ? `<button class="btn bs" id="btnSaldoCli" data-cid="${cli.id}">+ Saldo anterior</button>` : ''}
           <a class="btn bs" href="${waCobranca}" target="_blank" rel="noopener">WhatsApp</a>
         </div>
       </div>
@@ -3217,6 +3465,7 @@
             <button class="${S.cliSubTab === 'compras' ? 'on' : ''}" data-cli-sub="compras">Últimas compras (${vendasCli.length})</button>
             <button class="${S.cliSubTab === 'pagamentos' ? 'on' : ''}" data-cli-sub="pagamentos">Últimos pagamentos e bancos (${pagsCli.length})</button>
             <button class="${S.cliSubTab === 'aberto' ? 'on' : ''}" data-cli-sub="aberto">Em aberto (${abertasCli.length})</button>
+            <button class="${S.cliSubTab === 'precos' ? 'on' : ''}" data-cli-sub="precos">Preços praticados</button>
             <button class="${S.cliSubTab === 'cadastro' ? 'on' : ''}" data-cli-sub="cadastro">Cadastro</button>
           </div>
         </div>
@@ -3734,7 +3983,7 @@
       return foldText([c.numero, c.banco, c.titular, c.cliente_nome, c.fornecedor_nome].join(' ')).includes(termo);
     });
     return filtrados.length ? filtrados.map((c) => {
-      const bdgCls = c.status === 'Em caixa' ? 'b-g' : c.status === 'Repassado' ? 'b-a' : c.status === 'Devolvido' ? 'b-r' : 'b-n';
+      const bdgCls = c.status === 'Em caixa' ? 'b-g' : c.status === 'Repassado' ? 'b-a' : (c.status === 'Devolvido' || c.status === 'Cancelado') ? 'b-r' : 'b-n';
       return `
         <div class="lrow" style="align-items:flex-start;gap:10px;flex-wrap:wrap">
           <div style="flex:1;min-width:200px">
@@ -3753,7 +4002,7 @@
             <div class="fbar" style="justify-content:flex-end;margin-top:6px">
               ${c.status === 'Em caixa' ? `<button type="button" class="btn bp bsm" data-vincular-chq="${c.id}">Vincular a fornecedor</button>` : ''}
               ${c.status === 'Em caixa' || c.status === 'Repassado' ? `<button type="button" class="btn bs bsm" data-chq-status="${c.id}" data-novo-status="Compensado">Compensado</button>` : ''}
-              ${c.status !== 'Devolvido' ? `<button type="button" class="btn bs bsm" data-chq-status="${c.id}" data-novo-status="Devolvido">Devolvido</button>` : ''}
+              ${c.status !== 'Devolvido' && c.status !== 'Cancelado' ? `<button type="button" class="btn bs bsm" data-chq-status="${c.id}" data-novo-status="Devolvido">Devolvido</button>` : ''}
             </div>
           </div>
         </div>`;
@@ -3774,6 +4023,7 @@
             <option value="Repassado" ${filtro === 'Repassado' ? 'selected' : ''}>Repassado</option>
             <option value="Compensado" ${filtro === 'Compensado' ? 'selected' : ''}>Compensado</option>
             <option value="Devolvido" ${filtro === 'Devolvido' ? 'selected' : ''}>Devolvido</option>
+            <option value="Cancelado" ${filtro === 'Cancelado' ? 'selected' : ''}>Cancelado</option>
           </select>
         </div>
         <div class="fbar">
@@ -3862,15 +4112,209 @@
       </div>`;
   }
 
+  let pedidoCaixaDia = 0;
+  async function carregarCaixaDia() {
+    if (!isGestao()) return;
+    const reqId = ++pedidoCaixaDia;
+    const dataRef = S.finCaixaData || addDaysIso(0);
+    S.finCaixaData = dataRef;
+    S.finCaixa = { dados: S.finCaixa.dados, carregando: true, erro: '' };
+    render();
+    try {
+      const empId = S.finCaixaEmpresaId === 'ALL' ? null : S.finCaixaEmpresaId;
+      const { data, error } = await sb.rpc('fechamento_caixa_cn', {
+        p_data: dataRef,
+        p_empresa_id: empId,
+      });
+      if (reqId !== pedidoCaixaDia) return;
+      if (error) throw error;
+      S.finCaixa = { dados: data || null, carregando: false, erro: '' };
+    } catch (err) {
+      if (reqId !== pedidoCaixaDia) return;
+      console.error(err);
+      S.finCaixa = { dados: null, carregando: false, erro: err.message || 'Erro ao carregar caixa do dia.' };
+    }
+    render();
+  }
+
+  function renderFinCaixa() {
+    const dataRef = S.finCaixaData || addDaysIso(0);
+    const hoje = addDaysIso(0);
+    const ontem = addDaysIso(-1);
+    const { dados, carregando, erro } = S.finCaixa;
+    const empNome = (id) => S.empresas.find((e) => e.id === id)?.nome_fantasia || '';
+
+    const barra = `
+      <div class="fbar caixa-filtros">
+        <div class="fbar" style="gap:6px">
+          <input type="date" class="inp inp-sm" id="caixaDataInp" value="${esc(dataRef)}" />
+          <button type="button" class="btn ${dataRef === hoje ? 'bp' : 'bs'} bsm" id="btnCaixaHoje">Hoje</button>
+          <button type="button" class="btn ${dataRef === ontem ? 'bp' : 'bs'} bsm" id="btnCaixaOntem">Ontem</button>
+        </div>
+        <div class="fbar" style="gap:6px">
+          <select class="sel" id="caixaEmpSel">
+            <option value="ALL" ${S.finCaixaEmpresaId === 'ALL' ? 'selected' : ''}>Todas as empresas</option>
+            ${S.empresas.map((e) => `<option value="${esc(e.id)}" ${S.finCaixaEmpresaId === e.id ? 'selected' : ''}>${esc(e.nome_fantasia)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn bs bsm" id="btnCaixaAtualizar" ${carregando ? 'disabled' : ''}>${carregando ? 'Atualizando...' : 'Atualizar'}</button>
+        </div>
+      </div>`;
+
+    if (carregando && !dados) {
+      return `${barra}<div class="empty">Carregando fechamento de caixa de ${fmtDateBr(dataRef)}...</div>`;
+    }
+    if (erro) {
+      return `${barra}<div class="empty">Não foi possível carregar o fechamento: ${esc(erro)}</div>`;
+    }
+    if (!dados) {
+      return `${barra}<div class="empty">Toque em Atualizar para conferir o caixa de ${fmtDateBr(dataRef)}.</div>`;
+    }
+
+    const r = dados.resumo || {};
+    const dinheiroTot = Number(r.vendas_dinheiro || 0) + Number(r.baixas_dinheiro || 0);
+    const pixTot = Number(r.vendas_pix || 0) + Number(r.baixas_pix || 0);
+    const cartaoTot = Number(r.vendas_cartao || 0) + Number(r.baixas_cartao || 0);
+    const chequeTot = Number(r.vendas_cheque || 0) + Number(r.baixas_cheque || 0);
+    const outrosBaixa = Number(r.baixas_outros || 0);
+    const prazoTot = Number(r.vendas_prazo || 0);
+    const entrouCaixa = dinheiroTot + pixTot + cartaoTot + chequeTot + outrosBaixa;
+    const vendas = dados.vendas || [];
+    const baixas = dados.baixas || [];
+    const pixLista = dados.pix_dia || [];
+    const chequesDia = dados.cheques_registrados || [];
+
+    const linhasMeio = [
+      { label: 'Dinheiro (gaveta)', vendas: Number(r.vendas_dinheiro || 0), baixas: Number(r.baixas_dinheiro || 0), total: dinheiroTot, nota: 'Conferir fisicamente na gaveta' },
+      { label: 'Pix', vendas: Number(r.vendas_pix || 0), baixas: Number(r.baixas_pix || 0), total: pixTot, nota: 'Conferir no extrato das chaves do dia' },
+      { label: 'Cartão (Stone / Crédito / Débito / Link)', vendas: Number(r.vendas_cartao || 0), baixas: Number(r.baixas_cartao || 0), total: cartaoTot, nota: 'Conferir no resumo da maquininha' },
+      { label: 'Cheques recebidos', vendas: Number(r.vendas_cheque || 0), baixas: Number(r.baixas_cheque || 0), total: chequeTot, nota: 'Conferir folhas físicas no envelope de cheques' },
+      ...(outrosBaixa > 0 ? [{ label: 'Outros (TED / Boleto)', vendas: 0, baixas: outrosBaixa, total: outrosBaixa, nota: 'Recebimentos de contas a prazo por depósito ou boleto' }] : []),
+    ];
+
+    return `
+      ${barra}
+      <div class="csub" style="margin-bottom:10px">
+        Fechamento de <strong>${fmtDateBr(dataRef)}</strong> · Compare cada linha abaixo com a gaveta, o extrato do banco e os cheques em mãos.
+      </div>
+
+      <div class="kgrid" style="margin-bottom:14px">
+        <div class="kcard">
+          <div class="klbl">Entrou no caixa / banco</div>
+          <div class="kval" style="color:var(--g)">${valorFinanceiro(entrouCaixa)}</div>
+          <div class="kmeta">À vista + ${r.baixas_qtd || 0} ${(r.baixas_qtd || 0) === 1 ? 'baixa' : 'baixas'} de prazo</div>
+        </div>
+        <div class="kcard">
+          <div class="klbl">Total vendido no dia</div>
+          <div class="kval">${valorFinanceiro(r.vendas_total || 0)}</div>
+          <div class="kmeta">${r.vendas_qtd || 0} ${(r.vendas_qtd || 0) === 1 ? 'pedido válido' : 'pedidos válidos'}</div>
+        </div>
+        <div class="kcard">
+          <div class="klbl">Vendido a prazo</div>
+          <div class="kval" style="color:var(--a)">${valorFinanceiro(prazoTot)}</div>
+          <div class="kmeta">Foi para Contas a receber</div>
+        </div>
+        <div class="kcard">
+          <div class="klbl">Cancelamentos no dia</div>
+          <div class="kval" style="color:${Number(r.canceladas_qtd || 0) > 0 ? 'var(--red)' : 'var(--mut)'}">${r.canceladas_qtd || 0}</div>
+          <div class="kmeta">${Number(r.canceladas_qtd || 0) > 0 ? valorFinanceiro(r.canceladas_total || 0) + ' estornado' : 'Nenhum cancelamento'}</div>
+        </div>
+      </div>
+
+      <div class="caixa-section">
+        <div class="ctitle" style="margin-bottom:6px">Conferência por forma de pagamento</div>
+        ${linhasMeio.map((m) => `
+          <div class="lrow">
+            <div>
+              <div style="font-weight:700">${esc(m.label)}</div>
+              <div class="csub">Vendas: ${valorFinanceiro(m.vendas)} · Baixas de prazo: ${valorFinanceiro(m.baixas)} · ${esc(m.nota)}</div>
+            </div>
+            <strong style="font-size:15px;color:${m.total > 0 ? 'var(--g)' : 'var(--mut)'}">${valorFinanceiro(m.total)}</strong>
+          </div>`).join('')}
+        <div class="lrow">
+          <div>
+            <div style="font-weight:700">A prazo (não entra na gaveta hoje)</div>
+            <div class="csub">Soma das vendas fiado / boleto lançadas em Contas a receber nesta data</div>
+          </div>
+          <strong style="font-size:15px;color:var(--a)">${valorFinanceiro(prazoTot)}</strong>
+        </div>
+      </div>
+
+      ${pixLista.length ? `
+        <div class="caixa-section">
+          <div class="ctitle" style="margin-bottom:6px">Conferência do Pix do dia (${pixLista.length})</div>
+          ${pixLista.map((px) => `
+            <div class="lrow">
+              <div>
+                <div style="font-weight:700">#${px.prioridade} · ${esc(px.apelido)} ${px.ativo ? '' : '<span class="bdg b-n">Pausado</span>'}</div>
+                <div class="csub">Chave: ${esc(px.chave_pix)} · Meta do dia: ${valorFinanceiro(px.valor_meta)}</div>
+              </div>
+              <strong style="color:var(--g)">${valorFinanceiro(px.valor_recebido)}</strong>
+            </div>`).join('')}
+        </div>` : ''}
+
+      ${chequesDia.length ? `
+        <div class="caixa-section">
+          <div class="ctitle" style="margin-bottom:6px">Cheques registrados nesta data (${chequesDia.length})</div>
+          ${chequesDia.map((ch) => `
+            <div class="lrow">
+              <div>
+                <div style="font-weight:700">${esc(ch.banco)} · Nº ${esc(ch.numero)} <span class="bdg ${ch.status === 'Cancelado' ? 'b-r' : 'b-g'}">${esc(ch.status)}</span></div>
+                <div class="csub">Titular: ${esc(ch.titular)} · Cliente: ${esc(ch.cliente_nome || '—')} · Bom para: ${fmtDateBr(ch.data_cheque)}</div>
+              </div>
+              <strong>${valorFinanceiro(ch.valor)}</strong>
+            </div>`).join('')}
+        </div>` : ''}
+
+      <div class="caixa-section">
+        <div class="ctitle" style="margin-bottom:6px">Vendas do dia (${vendas.length})</div>
+        ${vendas.length ? vendas.map((v) => {
+          const cancelada = v.status === 'Cancelado';
+          const emp = empNome(v.empresa_id);
+          return `
+            <div class="lrow">
+              <div>
+                <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)}${emp ? ` <span class="bdg b-n">${esc(emp)}</span>` : ''}</div>
+                <div class="csub">${fmtDateTimeBr(v.fechada_em)} · ${esc(v.forma_pagamento)} · Vendedor: ${esc(v.vendedor_nome || '—')}${cancelada && v.motivo_cancelamento ? ' · Cancelado: ' + esc(v.motivo_cancelamento) : ''}</div>
+              </div>
+              <div class="fbar">
+                <span class="bdg ${v.status === 'Pago' ? 'b-g' : cancelada ? 'b-r' : 'b-a'}">${esc(v.status)}</span>
+                <strong${cancelada ? ' style="text-decoration:line-through;color:var(--mut)"' : ''}>${valorFinanceiro(v.total)}</strong>
+                <button type="button" class="btn bs bsm" data-receipt="${esc(v.id)}">½ A4</button>
+                ${!cancelada ? `<button type="button" class="btn bs bsm btn-cancel-inline" data-cancel-venda="${esc(v.id)}">Cancelar</button>` : ''}
+              </div>
+            </div>`;
+        }).join('') : '<div class="empty">Nenhuma venda registrada nesta data.</div>'}
+      </div>
+
+      ${baixas.length ? `
+        <div class="caixa-section">
+          <div class="ctitle" style="margin-bottom:6px">Baixas de contas a prazo recebidas nesta data (${baixas.length})</div>
+          ${baixas.map((p) => `
+            <div class="lrow">
+              <div>
+                <div style="font-weight:700">${esc(p.cliente_nome || p.referencia || 'Pagamento')}</div>
+                <div class="csub">${esc(p.forma)} · ${esc(p.banco_depositado || '')}${p.referencia ? ' · ' + esc(p.referencia) : ''}</div>
+              </div>
+              <strong style="color:var(--g)">+ ${valorFinanceiro(p.valor)}</strong>
+            </div>`).join('')}
+        </div>` : ''}
+    `;
+  }
+
   function renderFin() {
     const abertas = S.vendasReceber;
+    const hojeIso = addDaysIso(0);
+    const isVencida = (v) => v.status === 'Vencido' || (v.data_vencimento && v.data_vencimento < hojeIso);
     const contasNoPrazo = (prazo) => {
+      if (prazo === 'vencidos') return abertas.filter(isVencida);
       if (prazo === 'total') return abertas;
       const limite = addDaysIso(prazo);
       return abertas.filter((v) => v.data_vencimento && v.data_vencimento <= limite);
     };
-    const somaPrazo = (prazo) => S.resumoReceber[prazo]
-      ?? contasNoPrazo(prazo).reduce((s, v) => s + Number(v.total || 0), 0);
+    const somaPrazo = (prazo) => {
+      if (prazo === 'vencidos') return abertas.filter(isVencida).reduce((s, v) => s + Number(v.total || 0), 0);
+      return S.resumoReceber[prazo] ?? contasNoPrazo(prazo).reduce((s, v) => s + Number(v.total || 0), 0);
+    };
     const totalReceber = somaPrazo('total');
     const totalPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
     const totalPagarAberto = S.contasPagar
@@ -3889,35 +4333,46 @@
     }
 
     let body = '';
-    if (S.finSubTab === 'receber') {
-      const filtradas = contasNoPrazo(S.finPrazo);
+    if (S.finSubTab === 'caixa') {
+      body = renderFinCaixa();
+    } else if (S.finSubTab === 'receber') {
+      const termoRec = foldText((S.receberBusca || '').trim());
+      const filtradas = contasNoPrazo(S.finPrazo).filter((v) =>
+        !termoRec || foldText(`${v.cliente_nome || ''} ${v.numero_pedido || ''} ${v.observacoes || ''}`).includes(termoRec)
+      );
       body = `
+        <div class="fbar" style="justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+          <input class="inp" id="receberSearchInp" style="flex:1;min-width:200px" value="${esc(S.receberBusca)}" placeholder="Buscar cliente ou número do pedido em aberto..." />
+          <button type="button" class="btn bp bsm" id="btnNovoSaldoReceber">+ Lançar saldo anterior</button>
+        </div>
         <div class="receber-filtros" aria-label="Vencimento das contas a receber">
-          ${['30','60','90','total'].map((prazo) => `
+          ${['vencidos','30','60','90','total'].map((prazo) => `
             <button type="button" class="receber-filtro" data-fin-prazo="${prazo}" aria-pressed="${prazo === S.finPrazo}">
-              <span>${prazo === 'total' ? 'Total em aberto' : `Até ${prazo} dias`}</span>
-              <strong>${valorFinanceiro(somaPrazo(prazo))}</strong>
+              <span>${prazo === 'vencidos' ? 'Vencidos' : prazo === 'total' ? 'Total em aberto' : `Até ${prazo} dias`}</span>
+              <strong${prazo === 'vencidos' && somaPrazo('vencidos') > 0 ? ' style="color:var(--red)"' : ''}>${valorFinanceiro(somaPrazo(prazo))}</strong>
             </button>`).join('')}
         </div>
-        <div class="csub receber-nota">Os prazos são cumulativos e incluem os valores vencidos.</div>
+        <div class="csub receber-nota">Os prazos são cumulativos e incluem os valores vencidos. Use "+ Lançar saldo anterior" para trazer débitos do sistema antigo sem mexer no estoque.</div>
         ${filtradas.length
         ? filtradas
-            .map(
-              (v) => `
+            .map((v) => {
+              const vencida = isVencida(v);
+              return `
               <div class="lrow">
                 <div>
-                  <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)}</div>
-                    <div class="csub">${v.data_vencimento ? 'Vencimento: ' + fmtDateBr(v.data_vencimento) : 'Sem vencimento informado'}</div>
+                  <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                  <div class="csub">${v.data_vencimento ? 'Vencimento: ' + fmtDateBr(v.data_vencimento) : 'Sem vencimento informado'}${v.observacoes ? ' · ' + esc(v.observacoes) : ''}</div>
                 </div>
                 <div class="fbar">
                   <strong>${valorFinanceiro(v.total)}</strong>
                   <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
-                  <button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>
+                  ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>` : ''}
+                  ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join('')
-        : '<div class="empty">Nenhuma conta a receber neste prazo.</div>'}`;
+        : '<div class="empty">Nenhuma conta a receber neste filtro.</div>'}`;
     } else if (S.finSubTab === 'bancos') {
       const entries = Object.entries(porBanco).sort((a, b) => b[1].total - a[1].total);
       body = `
@@ -4004,10 +4459,10 @@
         <div class="fin-main">
           ${['contas', 'stone', 'vendas'].includes(S.finSubTab) ? '' : `<section class="dash-resumo">
             <div class="chead">
-              <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : 'Resumo financeiro'}</h2>
+              <h2 class="ctitle">${S.finSubTab === 'receber' ? 'A receber' : S.finSubTab === 'caixa' ? 'Caixa do dia' : 'Resumo financeiro'}</h2>
               ${renderValoresToggle()}
             </div>
-          ${S.finSubTab === 'receber' ? '' : `
+          ${['receber', 'caixa'].includes(S.finSubTab) ? '' : `
           <div class="kgrid">
             <div class="kcard">
               <div class="klbl">A receber (A prazo)</div>
@@ -4035,6 +4490,7 @@
           <div class="card">
             <div class="chead">
               <div class="subtabs">
+                <button class="${S.finSubTab === 'caixa' ? 'on' : ''}" data-fin-sub="caixa">Caixa do dia</button>
                 <button class="${S.finSubTab === 'receber' ? 'on' : ''}" data-fin-sub="receber">A receber</button>
                 <button class="${S.finSubTab === 'fornecedores' ? 'on' : ''}" data-fin-sub="fornecedores">Fornecedores (${S.fornecedores.length})</button>
                 <button class="${S.finSubTab === 'entrada' ? 'on' : ''}" data-fin-sub="entrada">Entrada de mercadoria</button>
@@ -4380,6 +4836,7 @@
         render();
         if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
         if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+        if (S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
       });
     });
     $('#btnMostrarValores')?.addEventListener('click', () => {
@@ -4472,9 +4929,19 @@
       render();
     });
 
-    // Receipt modals
+    // Receipt & Cancel Sale modals
     document.querySelectorAll('[data-receipt]').forEach((b) => {
       b.addEventListener('click', () => openReceiptModal(b.dataset.receipt));
+    });
+    document.querySelectorAll('[data-cancel-venda]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const vid = b.dataset.cancelVenda;
+        const venda =
+          S.vendas.find((v) => v.id === vid) ||
+          S.vendasReceber.find((v) => v.id === vid) ||
+          S.finCaixa.dados?.vendas?.find((v) => v.id === vid);
+        if (venda) openCancelarVendaModal(venda);
+      });
     });
 
     // PDV bindings
@@ -4751,8 +5218,15 @@
     document.querySelectorAll('[data-cli-sub]').forEach((b) => {
       b.addEventListener('click', () => {
         S.cliSubTab = b.dataset.cliSub;
-        render();
+        if (S.cliSubTab === 'precos' && S.selectedClientId) {
+          void carregarPrecosFichaCliente(S.selectedClientId);
+        } else {
+          render();
+        }
       });
+    });
+    $('#btnSaldoCli')?.addEventListener('click', (e) => {
+      openSaldoReceberModal(e.currentTarget.dataset.cid);
     });
     $('#btnVenderParaCli')?.addEventListener('click', (e) => {
       const mudou = S.pdvClientId !== e.currentTarget.dataset.cid;
@@ -4879,8 +5353,31 @@
       b.addEventListener('click', () => {
         S.finSubTab = b.dataset.finSub;
         if (S.finSubTab === 'vendas') void carregarVendasFinanceiro();
+        else if (S.finSubTab === 'caixa') void carregarCaixaDia();
         else render();
       });
+    });
+    $('#caixaDataInp')?.addEventListener('change', (e) => {
+      S.finCaixaData = e.target.value || addDaysIso(0);
+      void carregarCaixaDia();
+    });
+    $('#btnCaixaHoje')?.addEventListener('click', () => {
+      S.finCaixaData = addDaysIso(0);
+      void carregarCaixaDia();
+    });
+    $('#btnCaixaOntem')?.addEventListener('click', () => {
+      S.finCaixaData = addDaysIso(-1);
+      void carregarCaixaDia();
+    });
+    $('#caixaEmpSel')?.addEventListener('change', (e) => {
+      S.finCaixaEmpresaId = e.target.value;
+      void carregarCaixaDia();
+    });
+    $('#btnCaixaAtualizar')?.addEventListener('click', () => void carregarCaixaDia());
+    $('#btnNovoSaldoReceber')?.addEventListener('click', () => openSaldoReceberModal(''));
+    $('#receberSearchInp')?.addEventListener('input', (e) => {
+      S.receberBusca = e.target.value;
+      render({ id: 'receberSearchInp', pos: e.target.selectionStart });
     });
     document.querySelectorAll('[data-vendas-prazo]').forEach((b) => {
       b.addEventListener('click', () => {

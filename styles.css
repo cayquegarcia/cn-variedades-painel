@@ -825,6 +825,18 @@ a { color: inherit; }
 .pix-progress > span {
   display: block; height: 100%; background: var(--g); border-radius: 999px;
 }
+.caixa-filtros {
+  justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.caixa-section {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bd);
+}
+.btn-cancel-inline {
+  color: var(--red); border-color: rgba(217, 30, 24, 0.25);
+}
+.btn-cancel-inline:hover {
+  background: #FFF2F2; border-color: var(--red);
+}
 
 @media (max-width: 1080px) {
   .fin-layout, .entrada-grid, .forn-grid { grid-template-columns: 1fr; }
