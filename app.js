@@ -111,9 +111,12 @@
     finVendas: { dados: [], carregando: false, erro: false },
     mostrarValores: false,
 
-    // Dashboard Mais Vendidos state
+    // Dashboard Mais Vendidos & Margem (dono) state
     dashMaisVendidosDias: 30, // 1 | 7 | 30 | 90 | 0 (tudo)
     dashMaisVendidos: { itens: [], carregando: false, erro: false },
+    dashMargemDias: 30, // 1 | 7 | 30 | 90 | 0
+    dashMargem: { dados: null, carregando: false, erro: false },
+    ultimaCompraByCli: {}, // { [clienteId]: { ultima_compra, total_compras, valor_ultima } }
 
     // Fornecedores, Entrada & Cheques state
     fornSubTab: 'lista', // lista | entrada
@@ -125,6 +128,8 @@
     selectedRotaId: null,
     rotaCliQuery: '',
     rotaCliTab: 'sugeridos',
+    rotaCliView: 'todos', // todos | inativos
+    rotaInativosDias: 30, // 30 | 60 | 90 | 'nunca'
     rotaBusy: false,
     chequeBusca: '',
     chequeFiltro: '', // '' | 'Em caixa' | 'Repassado' | 'Compensado' | 'Devolvido'
@@ -392,6 +397,7 @@
         pagFornRes,
         chqRes,
         pixDiaRes,
+        ultCompraRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -416,6 +422,7 @@
         isGestao() ? sb.from('pagamentos_fornecedores').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(500) : {},
         isGestao() ? sb.from('cheques').select('*').eq('cliente_id', TENANT_ID).order('data_cheque').limit(1000) : {},
         isDono() ? sb.from('pix_do_dia').select('*').eq('cliente_id', TENANT_ID).eq('data_ref', addDaysIso(0)).order('prioridade').order('criado_em') : {},
+        isGestao() ? sb.rpc('ultima_compra_clientes_cn') : {},
       ]);
 
       if (venRes.error) throw venRes.error;
@@ -437,6 +444,11 @@
       S.vendasDiaPorVendedor = metaRes.data || {};
       S.vendasReceber = receberRes.data || [];
       S.resumoReceber = resumoReceberRes.data || {};
+      const ultMap = {};
+      for (const row of ultCompraRes?.data || []) {
+        if (row.cliente_ref_id) ultMap[row.cliente_ref_id] = row;
+      }
+      S.ultimaCompraByCli = ultMap;
       if (!draftRes.error) S.pdvRascunhos = draftRes.data || [];
       if (!S.entradaData) S.entradaData = addDaysIso(0);
       if (!S.entradaVenc) S.entradaVenc = addDaysIso(30);
@@ -454,7 +466,10 @@
         S.pdvEmpresaId = cnMain.id;
       }
       if (!S.finCaixaData) S.finCaixaData = addDaysIso(0);
-      if (isGestao() && S.tab === 'dash') void carregarDashMaisVendidos();
+      if (isGestao() && S.tab === 'dash') {
+        void carregarDashMaisVendidos();
+        if (isDono()) void carregarDashMargem();
+      }
       if (isGestao() && (S.tab === 'produtos' || S.tab === 'pdv')) void carregarMaisVendidos();
       if (isGestao() && S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
       if (isGestao() && S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
@@ -1297,6 +1312,22 @@
             <input class="inp" id="prDesc" type="number" step="0.5" min="0" max="50" value="${Number(prod?.desc_max_pct ?? 10)}" />
           </div>
         </div>
+        ${isDono() ? `
+        <div class="fgrid2">
+          <div class="field">
+            <label>Custo unitário (R$) · só dono</label>
+            <input class="inp" id="prCusto" type="number" step="0.01" min="0" value="${Number(prod?.custo || 0).toFixed(2)}" />
+            <span class="csub">Usado na margem bruta estimada (também atualiza nas Entradas de mercadoria)</span>
+          </div>
+          <div class="field">
+            <label>Margem estimada</label>
+            <div class="inp" style="background:#FAF7F6;display:flex;align-items:center;font-weight:700;color:var(--g)">
+              ${Number(prod?.preco || 0) > 0 && Number(prod?.custo || 0) > 0
+                ? `${(((Number(prod.preco) - Number(prod.custo)) / Number(prod.preco)) * 100).toFixed(1)}% (${fmtMoney(Number(prod.preco) - Number(prod.custo))}/un)`
+                : 'Informe o custo para calcular'}
+            </div>
+          </div>
+        </div>` : ''}
         <div class="fgrid3">
           <div class="field">
             <label>Estoque atual</label>
@@ -1345,6 +1376,7 @@
         categoria_id: catObj ? catObj.id : null,
         preco,
         preco_minimo: minVal,
+        ...(isDono() && $('#prCusto') ? { custo: Math.max(0, parseFloat($('#prCusto').value) || 0) } : {}),
         desc_max_pct: parseFloat($('#prDesc').value) || 10,
         estoque: parseInt($('#prEst').value, 10) || 0,
         unidade: $('#prUn').value,
@@ -2778,6 +2810,106 @@
       </div>`;
   }
 
+  let pedidoDashMargem = 0;
+  async function carregarDashMargem() {
+    if (!isDono()) return;
+    const req = ++pedidoDashMargem;
+    const usuario = S.session?.user?.id;
+    S.dashMargem = { dados: S.dashMargem.dados, carregando: true, erro: false };
+    if (S.tab === 'dash') render();
+    try {
+      const { data, error } = await sb.rpc('margem_periodo_cn', {
+        p_dias: S.dashMargemDias,
+        p_empresa: S.empresaFilter === 'ALL' ? null : S.empresaFilter,
+      });
+      if (req !== pedidoDashMargem || usuario !== S.session?.user?.id) return;
+      if (error) throw error;
+      S.dashMargem = { dados: data || null, carregando: false, erro: false };
+    } catch (err) {
+      if (req !== pedidoDashMargem) return;
+      console.error(err);
+      S.dashMargem = { dados: null, carregando: false, erro: true };
+    }
+    if (S.tab === 'dash') render();
+  }
+
+  function renderDashMargemCard() {
+    if (!isDono()) return '';
+    const periodos = [
+      { d: 1, lbl: 'Hoje' },
+      { d: 7, lbl: '7 dias' },
+      { d: 30, lbl: '30 dias' },
+      { d: 90, lbl: '90 dias' },
+      { d: 0, lbl: 'Tudo' },
+    ];
+    const { dados, carregando, erro } = S.dashMargem;
+    const temCustoPeriodo = Boolean(dados && Number(dados.faturamento_com_custo || 0) > 0);
+    const margemPct = temCustoPeriodo && dados.margem_pct !== null ? Number(dados.margem_pct) : null;
+    const margemTxt = margemPct === null
+      ? '—'
+      : S.mostrarValores
+        ? `${margemPct.toFixed(1).replace('.', ',')}%`
+        : '<span class="valor-oculto" aria-label="Valor oculto">••••</span>';
+
+    return `
+      <section class="card margem-card">
+        <div class="chead">
+          <div>
+            <div class="ctitle">Margem bruta estimada <span class="bdg b-o" style="margin-left:6px">Só dono</span></div>
+            <div class="csub">Cálculo automático com base no custo cadastrado dos produtos vendidos · oculto por padrão</div>
+          </div>
+          <div class="subtabs" role="group" aria-label="Período da margem estimada">
+            ${periodos.map((p) => `<button type="button" class="${S.dashMargemDias === p.d ? 'on' : ''}" data-dash-margem-dias="${p.d}">${p.lbl}</button>`).join('')}
+          </div>
+        </div>
+        ${carregando && !dados
+          ? '<div class="empty">Calculando margem do período...</div>'
+          : erro
+            ? '<div class="empty">Não foi possível calcular a margem agora.</div>'
+            : !dados
+              ? '<div class="empty">Atualize o painel para carregar a margem estimada.</div>'
+              : `
+                <div class="margem-grid">
+                  <div class="margem-box">
+                    <span class="klbl">Faturamento no período</span>
+                    <strong>${valorFinanceiro(dados.faturamento_total)}</strong>
+                    <span class="csub">${fmtInt(dados.pedidos)} ${Number(dados.pedidos) === 1 ? 'pedido' : 'pedidos'} · ${fmtInt(dados.pecas_total)} peças</span>
+                  </div>
+                  <div class="margem-box">
+                    <span class="klbl">Custo estimado</span>
+                    <strong>${temCustoPeriodo ? valorFinanceiro(dados.custo_estimado) : '—'}</strong>
+                    <span class="csub">${temCustoPeriodo ? `Sobre ${fmtInt(dados.pecas_com_custo)} peças com custo` : 'Aguardando custos'}</span>
+                  </div>
+                  <div class="margem-box">
+                    <span class="klbl">Lucro bruto estimado</span>
+                    <strong style="color:${temCustoPeriodo && Number(dados.lucro_bruto) >= 0 ? 'var(--g)' : 'var(--txt)'}">${temCustoPeriodo ? valorFinanceiro(dados.lucro_bruto) : '—'}</strong>
+                    <span class="csub">${temCustoPeriodo ? 'Venda líquida menos custo' : 'Sem custo cadastrado'}</span>
+                  </div>
+                  <div class="margem-box">
+                    <span class="klbl">Margem bruta média</span>
+                    <strong style="color:${temCustoPeriodo ? 'var(--burg)' : 'var(--mut)'}">${margemTxt}</strong>
+                    ${temCustoPeriodo && S.mostrarValores && margemPct !== null
+                      ? `<div class="margem-bar"><span style="width:${Math.max(0, Math.min(100, margemPct))}%"></span></div>`
+                      : `<span class="csub">${S.mostrarValores ? 'Cadastre custos para ver' : 'Toque em Mostrar valores'}</span>`}
+                  </div>
+                </div>
+                ${!temCustoPeriodo || Number(dados.cobertura_pct || 0) < 100 ? `
+                  <div class="margem-aviso">
+                    <div>
+                      ${Number(dados.produtos_com_custo || 0) === 0
+                        ? `<strong>Nenhum dos ${fmtInt(dados.total_produtos)} produtos tem custo cadastrado ainda.</strong> Preencha o custo editando em Produtos ou ao lançar uma Entrada de mercadoria em Fornecedores.`
+                        : Number(dados.pedidos || 0) === 0
+                          ? `Nenhuma venda fechada nesse período. ${fmtInt(dados.produtos_com_custo)} de ${fmtInt(dados.total_produtos)} produtos já têm custo cadastrado.`
+                          : `<strong>Cobertura de ${fmtInt(dados.cobertura_pct)}% das peças vendidas:</strong> ${fmtInt(dados.linhas_sem_custo)} ${Number(dados.linhas_sem_custo) === 1 ? 'item vendido está' : 'itens vendidos estão'} sem custo cadastrado (fora da conta de margem).`}
+                    </div>
+                    <div class="fbar">
+                      <button type="button" class="btn bs bsm" data-go-tab="produtos">Cadastrar custos</button>
+                      <button type="button" class="btn bs bsm" data-go-tab="fornecedores">Entrada de mercadoria</button>
+                    </div>
+                  </div>` : ''}`}
+      </section>`;
+  }
+
   let pedidoDashTop = 0;
   async function carregarDashMaisVendidos() {
     if (!isGestao()) return;
@@ -2960,6 +3092,8 @@
         </div>
       </div>
       </section>
+
+      ${renderDashMargemCard()}
 
       ${renderDashMaisVendidosCard()}
 
@@ -5808,6 +5942,53 @@
     renderRomaneioModal();
   }
 
+  function getInfoUltimaCompraCli(cliId) {
+    const rpcInfo = S.ultimaCompraByCli[cliId];
+    if (rpcInfo && rpcInfo.ultima_compra) return rpcInfo;
+    const vLocal = S.vendas.find(
+      (v) => v.cliente_ref_id === cliId && v.status !== 'Cancelado' && v.origem !== 'saldo_anterior'
+    );
+    if (vLocal) {
+      return { ultima_compra: vLocal.fechada_em || vLocal.criado_em, total_compras: 1, valor_ultima: Number(vLocal.total || 0) };
+    }
+    return null;
+  }
+
+  function getDiasSemComprar(cliId) {
+    const info = getInfoUltimaCompraCli(cliId);
+    if (!info || !info.ultima_compra) return null;
+    const ms = new Date(info.ultima_compra).getTime();
+    if (!Number.isFinite(ms)) return null;
+    return Math.max(0, Math.floor((Date.now() - ms) / 86400000));
+  }
+
+  function getInativosRota(clientesRota, filtro = 30) {
+    const res = [];
+    for (const c of clientesRota) {
+      const info = getInfoUltimaCompraCli(c.id);
+      const dias = getDiasSemComprar(c.id);
+      if (filtro === 'nunca') {
+        if (dias === null) res.push({ cli: c, dias: null, info: null });
+      } else {
+        const lim = Number(filtro) || 30;
+        if (dias === null || dias >= lim) res.push({ cli: c, dias, info });
+      }
+    }
+    return res.sort((a, b) => {
+      if (a.dias === null && b.dias === null) return String(a.cli.nome).localeCompare(String(b.cli.nome), 'pt');
+      if (a.dias === null) return 1;
+      if (b.dias === null) return -1;
+      return b.dias - a.dias;
+    });
+  }
+
+  function buildRotaReativacaoText(rota, clienteNome = 'cliente', dias = null) {
+    const paradas = getRotaParadas(rota).map((p) => p.nome).join(', ') || 'sua região';
+    const dataTxt = rota.data_proxima_saida ? `em ${fmtDateBr(rota.data_proxima_saida)}` : `nesta ${rota.dia_semana || 'semana'}`;
+    const tempoTxt = dias !== null && dias >= 30 ? ` (já faz ${dias} dias desde seu último pedido)` : '';
+    return `Olá ${clienteNome}! Tudo bem? Faz um tempinho que não nos falamos por aqui${tempoTxt}. O caminhão da CN Variedades vai passar na ${rota.nome} (${paradas}) ${dataTxt} e estamos com novidades no catálogo. Posso te mandar as novidades ou separar algum item para ir nessa carga?`;
+  }
+
   function renderRotas() {
     const metricas = S.rotas.map((r) => ({ rota: r, m: calcRotaMetrics(r) }));
     const liberadas = metricas.filter((x) => x.m.statusEfetivo === 'liberado');
@@ -5880,6 +6061,10 @@
             <div class="fbar" style="justify-content:space-between;margin-top:2px">
               <span class="bdg b-n">${m.qtdPedidos} ${m.qtdPedidos === 1 ? 'pedido' : 'pedidos'}</span>
               <span class="bdg b-b">${m.clientes.length} clientes</span>
+              ${(() => {
+                const qtdInat = getInativosRota(m.clientes, 30).length;
+                return qtdInat > 0 ? `<span class="bdg b-a">${qtdInat} inat. (+30d)</span>` : '';
+              })()}
             </div>
           </button>`).join('') || '<div class="empty">Nenhuma rota cadastrada. Clique em <strong>+ Nova rota</strong> para começar.</div>'}
       </div>
@@ -5979,6 +6164,11 @@
             </div>
 
             <!-- Clientes da rota -->
+            ${(() => {
+              const inat30 = getInativosRota(sm.clientes, 30);
+              const inatFiltrados = getInativosRota(sm.clientes, S.rotaInativosDias);
+              const modoInativos = S.rotaCliView === 'inativos';
+              return `
             <div class="card" style="background:#FAF8F7;padding:15px">
               <div class="chead" style="margin-bottom:10px">
                 <div>
@@ -5987,34 +6177,83 @@
                 </div>
                 <button type="button" class="btn bp bsm" id="btnRotaAddClientes">+ Incluir clientes</button>
               </div>
+
+              ${sm.clientes.length ? `
+                <div class="fbar" style="justify-content:space-between;margin-bottom:10px">
+                  <div class="subtabs" role="tablist" aria-label="Filtro de clientes da rota">
+                    <button type="button" class="${!modoInativos ? 'on' : ''}" data-rota-cli-view="todos">Todos (${sm.clientes.length})</button>
+                    <button type="button" class="${modoInativos ? 'on' : ''}" data-rota-cli-view="inativos">Inativos (${inat30.length})</button>
+                  </div>
+                  ${modoInativos ? `
+                    <div class="subtabs" role="group" aria-label="Tempo sem comprar">
+                      ${[[30, '+30d'], [60, '+60d'], [90, '+90d'], ['nunca', 'Nunca']].map(([val, lbl]) => `
+                        <button type="button" class="${String(S.rotaInativosDias) === String(val) ? 'on' : ''}" data-rota-inat-dias="${val}">${lbl}</button>`).join('')}
+                    </div>` : ''}
+                </div>` : ''}
+
+              ${!modoInativos && inat30.length > 0 ? `
+                <div class="rota-inativo-banner">
+                  <div><strong>${inat30.length} ${inat30.length === 1 ? 'cliente sem comprar' : 'clientes sem comprar'} há +30 dias</strong> nesta rota. Chame antes do caminhão sair para reforçar a carga!</div>
+                  <button type="button" class="btn bs bsm" data-rota-cli-view="inativos">Ver inativos</button>
+                </div>` : ''}
+
               <div style="max-height:460px;overflow-y:auto">
-                ${sm.clientes.length ? sm.clientes.map((c) => {
-                  const digits = onlyDigits(c.whatsapp || c.telefone || '').replace(/^55/, '');
-                  const temWpp = digits.length >= 10;
-                  const avisado = Boolean(sm.avisos[c.id]);
-                  const msgCli = buildRotaAvisoText(sel, c.nome);
-                  return `
-                    <div class="lrow" style="padding:9px 0">
-                      <div style="min-width:0;flex:1">
-                        <div style="font-weight:700">${esc(c.nome)} ${avisado ? '<span class="bdg b-g">✓ Avisado</span>' : ''}</div>
-                        <div class="csub">${esc(c.cidade || 'Sem cidade')}${temWpp ? ' · ' + esc(c.whatsapp || c.telefone) : ' · Sem WhatsApp'}</div>
-                        ${sm.paradas.length ? `
-                          <div style="margin-top:5px">
-                            <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:12px" data-cli-parada="${c.id}">
-                              <option value="">Parada não definida</option>
-                              ${sm.paradas.map((p) => `<option value="${esc(p.nome)}" ${c.rota_parada === p.nome ? 'selected' : ''}>Parada: ${esc(p.nome)}</option>`).join('')}
-                            </select>
-                          </div>` : ''}
-                      </div>
-                      <div class="fbar">
-                        ${temWpp ? `<a class="btn ${avisado ? 'bs' : 'bwa'} bsm" data-rota-wpp-one="${c.id}" href="https://wa.me/55${esc(digits)}?text=${encodeURIComponent(msgCli)}" target="_blank" rel="noopener">${avisado ? 'WPP ✓' : 'Avisar'}</a>` : ''}
-                        <button type="button" class="btn bs bsm" data-rota-vender-cli="${c.id}">Vender</button>
-                        <button type="button" class="btn bs bsm" data-rota-rm-cli="${c.id}" title="Tirar desta rota">×</button>
-                      </div>
-                    </div>`;
-                }).join('') : '<div class="empty" style="padding:18px">Nenhum cliente vinculado a esta rota ainda. Clique em <strong>+ Incluir clientes</strong> para puxar automaticamente pelas cidades das paradas!</div>'}
+                ${modoInativos
+                  ? (inatFiltrados.length ? inatFiltrados.map(({ cli: c, dias, info }) => {
+                      const digits = onlyDigits(c.whatsapp || c.telefone || '').replace(/^55/, '');
+                      const temWpp = digits.length >= 10;
+                      const msgReat = buildRotaReativacaoText(sel, c.nome, dias);
+                      const badgeTxt = dias === null ? 'Sem compra no painel' : `${dias} dias sem comprar`;
+                      const badgeCls = dias === null ? 'b-n' : dias >= 60 ? 'b-r' : 'b-a';
+                      return `
+                        <div class="lrow" style="padding:9px 0">
+                          <div style="min-width:0;flex:1">
+                            <div style="font-weight:700">${esc(c.nome)} <span class="bdg ${badgeCls}">${esc(badgeTxt)}</span></div>
+                            <div class="csub">
+                              ${esc(c.rota_parada || c.cidade || 'Sem parada')}
+                              ${info?.ultima_compra ? ` · Última: ${fmtDateBr(info.ultima_compra)} (${valorFinanceiro(info.valor_ultima)})` : ''}
+                              ${temWpp ? ` · ${esc(c.whatsapp || c.telefone)}` : ' · Sem WhatsApp'}
+                            </div>
+                          </div>
+                          <div class="fbar">
+                            ${temWpp ? `<a class="btn bwa bsm" href="https://wa.me/55${esc(digits)}?text=${encodeURIComponent(msgReat)}" target="_blank" rel="noopener">Chamar WPP</a>` : ''}
+                            <button type="button" class="btn bs bsm" data-rota-vender-cli="${c.id}">Vender</button>
+                          </div>
+                        </div>`;
+                    }).join('') : '<div class="empty" style="padding:18px">Ótima notícia! Nenhum cliente inativo nessa faixa nesta rota.</div>')
+                  : (sm.clientes.length ? sm.clientes.map((c) => {
+                      const digits = onlyDigits(c.whatsapp || c.telefone || '').replace(/^55/, '');
+                      const temWpp = digits.length >= 10;
+                      const avisado = Boolean(sm.avisos[c.id]);
+                      const dias = getDiasSemComprar(c.id);
+                      const msgCli = buildRotaAvisoText(sel, c.nome);
+                      return `
+                        <div class="lrow" style="padding:9px 0">
+                          <div style="min-width:0;flex:1">
+                            <div style="font-weight:700">
+                              ${esc(c.nome)}
+                              ${avisado ? '<span class="bdg b-g">✓ Avisado</span>' : ''}
+                              ${dias !== null && dias >= 30 ? `<span class="bdg ${dias >= 60 ? 'b-r' : 'b-a'}">${dias}d sem comprar</span>` : ''}
+                            </div>
+                            <div class="csub">${esc(c.cidade || 'Sem cidade')}${temWpp ? ' · ' + esc(c.whatsapp || c.telefone) : ' · Sem WhatsApp'}</div>
+                            ${sm.paradas.length ? `
+                              <div style="margin-top:5px">
+                                <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:12px" data-cli-parada="${c.id}">
+                                  <option value="">Parada não definida</option>
+                                  ${sm.paradas.map((p) => `<option value="${esc(p.nome)}" ${c.rota_parada === p.nome ? 'selected' : ''}>Parada: ${esc(p.nome)}</option>`).join('')}
+                                </select>
+                              </div>` : ''}
+                          </div>
+                          <div class="fbar">
+                            ${temWpp ? `<a class="btn ${avisado ? 'bs' : 'bwa'} bsm" data-rota-wpp-one="${c.id}" href="https://wa.me/55${esc(digits)}?text=${encodeURIComponent(msgCli)}" target="_blank" rel="noopener">${avisado ? 'WPP ✓' : 'Avisar'}</a>` : ''}
+                            <button type="button" class="btn bs bsm" data-rota-vender-cli="${c.id}">Vender</button>
+                            <button type="button" class="btn bs bsm" data-rota-rm-cli="${c.id}" title="Tirar desta rota">×</button>
+                          </div>
+                        </div>`;
+                    }).join('') : '<div class="empty" style="padding:18px">Nenhum cliente vinculado a esta rota ainda. Clique em <strong>+ Incluir clientes</strong> para puxar automaticamente pelas cidades das paradas!</div>')}
               </div>
-            </div>
+            </div>`;
+            })()}
           </div>
         </div>` : ''}
     `;
@@ -6125,7 +6364,10 @@
       S.prodVendidos = {};
       closeModal();
       render();
-      if (S.tab === 'dash') void carregarDashMaisVendidos();
+      if (S.tab === 'dash') {
+        void carregarDashMaisVendidos();
+        if (isDono()) void carregarDashMargem();
+      }
       if (S.tab === 'produtos') void carregarMaisVendidos();
       if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
     });
@@ -6372,7 +6614,10 @@
     if (S.tab === 'pdv' && S.pdvStep !== 'pagar') S.pdvWantFocus = true;
     render();
     if (mudou) window.scrollTo(0, 0);
-    if (S.tab === 'dash') void carregarDashMaisVendidos();
+    if (S.tab === 'dash') {
+      void carregarDashMaisVendidos();
+      if (isDono()) void carregarDashMargem();
+    }
     if (S.tab === 'pdv' && isGestao() && !Object.keys(S.prodVendidos || {}).length) void carregarMaisVendidos();
     if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
     if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
@@ -6394,7 +6639,10 @@
       S.empresaFilter = e.target.value;
       S.prodVendidos = {};
       render();
-      if (S.tab === 'dash') void carregarDashMaisVendidos();
+      if (S.tab === 'dash') {
+        void carregarDashMaisVendidos();
+        if (isDono()) void carregarDashMargem();
+      }
       if (S.tab === 'produtos') void carregarMaisVendidos();
       if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
     });
@@ -6458,6 +6706,12 @@
     });
 
     // Dashboard shortcuts
+    document.querySelectorAll('[data-dash-margem-dias]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.dashMargemDias = Number(b.dataset.dashMargemDias);
+        void carregarDashMargem();
+      });
+    });
     document.querySelectorAll('[data-dash-top-dias]').forEach((b) => {
       b.addEventListener('click', () => {
         S.dashMaisVendidosDias = Number(b.dataset.dashTopDias);
@@ -7319,6 +7573,20 @@
     document.querySelectorAll('[data-sel-rota]').forEach((b) => {
       b.addEventListener('click', () => {
         S.selectedRotaId = b.dataset.selRota;
+        S.rotaCliView = 'todos';
+        render();
+      });
+    });
+    document.querySelectorAll('[data-rota-cli-view]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.rotaCliView = b.dataset.rotaCliView;
+        render();
+      });
+    });
+    document.querySelectorAll('[data-rota-inat-dias]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const raw = b.dataset.rotaInatDias;
+        S.rotaInativosDias = raw === 'nunca' ? 'nunca' : Number(raw);
         render();
       });
     });

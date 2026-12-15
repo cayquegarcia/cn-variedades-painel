@@ -1057,6 +1057,36 @@ table { border-collapse: collapse; }
 }
 .rom-sign-line { border-top: 1px solid #666; padding-top: 4px; margin-top: 24px; font-size: 11px; color: #555; text-align: center; }
 
+/* ---------- Margem Bruta (Dono) & Inativos por Rota ---------- */
+.margem-card {
+  background: linear-gradient(180deg, #FFFFFF, #FDFBFA);
+  border: 1px solid rgba(92, 36, 48, 0.14);
+}
+.margem-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.margem-box {
+  background: #FAF7F6; border: 1px solid var(--bd); border-radius: 14px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+}
+.margem-box strong {
+  font-family: var(--disp); font-size: clamp(17px, 1.8vw, 22px); font-weight: 700;
+  letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+}
+.margem-bar { height: 7px; border-radius: 999px; background: var(--fill2); overflow: hidden; margin-top: 6px; }
+.margem-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--g), #22C55E); }
+.margem-aviso {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-top: 12px; padding: 11px 13px; border-radius: 12px;
+  background: var(--gold-bg); border: 1px solid rgba(200, 155, 43, 0.35); color: #6B4B06; font-size: 12.5px;
+}
+.rota-inativo-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 12px; margin-bottom: 10px;
+  background: #FFF7E6; border: 1px solid rgba(200, 155, 43, 0.45); color: #6B4B06; font-size: 12.5px;
+}
+@media (max-width: 860px) {
+  .margem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @page romaneio { size: A4 portrait; margin: 10mm; }
