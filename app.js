@@ -325,6 +325,8 @@
     bell: '<svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></svg>',
     trend: '<svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>',
     search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    print: '<svg viewBox="0 0 24 24"><path d="M6 9V4h12v5"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="6" rx="1"/></svg>',
+    repeat: '<svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
     eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>',
     sync: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9L20 8.5"/><path d="M20 4v4.5h-4.5"/></svg>',
     logout: '<svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16.5 5.5 12 10 7.5"/><path d="M5.5 12H15"/></svg>',
@@ -3098,12 +3100,96 @@
       .join('');
   }
 
+  function getUltimaCompraCliente(clienteId) {
+    if (!clienteId) return null;
+    return S.vendas.find(
+      (v) =>
+        v.cliente_ref_id === clienteId &&
+        v.status !== 'Cancelado' &&
+        v.origem !== 'saldo_anterior' &&
+        (S.vendaItensByVenda[v.id] || []).length > 0
+    ) || null;
+  }
+
+  async function repetirUltimaCompraPdv(venda, modo = 'auto') {
+    if (!venda || S.pdvBusy || S.pdvSalvando) return;
+    const its = S.vendaItensByVenda[venda.id] || [];
+    if (!its.length) {
+      toast('Essa compra não tem itens detalhados para repetir.');
+      return;
+    }
+    if (S.pdvCart.length > 0 && modo === 'auto') {
+      openModal(`
+        <div class="chead">
+          <div>
+            <div class="ctitle">Repetir última compra (${esc(venda.numero_pedido)})</div>
+            <div class="csub">Já existem ${S.pdvCart.length} itens no pedido atual. Como deseja carregar?</div>
+          </div>
+          <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button type="button" class="btn bp bblock" id="btnRepSomar">Somar itens ao pedido atual</button>
+          <button type="button" class="btn btn-draft bblock" id="btnRepSubstituir">Guardar pedido atual como rascunho e substituir</button>
+          <button type="button" class="btn bs bblock" data-close-modal>Cancelar</button>
+        </div>`);
+      $('#btnRepSomar')?.addEventListener('click', () => {
+        closeModal();
+        void repetirUltimaCompraPdv(venda, 'somar');
+      });
+      $('#btnRepSubstituir')?.addEventListener('click', async () => {
+        closeModal();
+        if (!await salvarRascunhoPdv()) return;
+        S.pdvClientId = venda.cliente_ref_id || '';
+        void repetirUltimaCompraPdv(venda, 'substituir');
+      });
+      return;
+    }
+
+    if (modo === 'substituir') {
+      S.pdvCart = [];
+      S.pdvLast = null;
+    }
+    S.pdvOverrideBy = '';
+    let carregados = 0;
+    let pulados = 0;
+    for (const it of its) {
+      const p = S.produtos.find((x) => x.codigo === it.produto_codigo);
+      if (!p) { pulados++; continue; }
+      const qtd = Math.max(1, Number(it.qtd) || 1);
+      const existente = S.pdvCart.find((x) => x.codigo === p.codigo);
+      if (existente) {
+        existente.qtd += qtd;
+      } else {
+        S.pdvCart.push({
+          codigo: p.codigo,
+          nome: p.nome,
+          preco: precoPdv(p),
+          preco_minimo: Number(p.preco_minimo || p.preco * 0.9),
+          desc_max_pct: Number(p.desc_max_pct ?? 10),
+          qtd,
+          foto_url: p.foto_url,
+        });
+      }
+      carregados++;
+    }
+    S.pdvStep = 'itens';
+    toast(
+      carregados
+        ? `Última compra (${venda.numero_pedido}) carregada: ${carregados} ${carregados === 1 ? 'item' : 'itens'} no pedido!${pulados ? ` (${pulados} fora do catálogo)` : ''}`
+        : 'Nenhum item da última compra foi encontrado no catálogo atual.'
+    );
+    render({ id: 'pdvSearch', pos: 0 });
+  }
+
   function renderPdvClientBlock() {
     const cli = S.clientes.find((c) => c.id === S.pdvClientId);
     const nomeLivre = (S.pdvCliNomeLivre || '').trim();
 
     if (cli) {
       const sem = getSemaforo(cli);
+      const ultimaCompra = getUltimaCompraCliente(cli.id);
+      const ultimaItens = ultimaCompra ? (S.vendaItensByVenda[ultimaCompra.id] || []) : [];
+      const ultimaPecas = ultimaItens.reduce((s, it) => s + Number(it.qtd || 0), 0);
       return `
         <div class="pdv-cli-card">
           <div class="pdv-cli-selected">
@@ -3124,6 +3210,15 @@
               <button type="button" class="btn bg bsm" id="btnPdvNovoCli">+ Novo</button>
             </div>
           </div>
+          ${ultimaCompra && S.pdvStep === 'itens' ? `
+            <div class="pdv-repeat-bar">
+              <div class="csub">
+                Última compra: <strong>${esc(ultimaCompra.numero_pedido)}</strong> em ${fmtDateBr(ultimaCompra.fechada_em)} · ${ultimaItens.length} ${ultimaItens.length === 1 ? 'item' : 'itens'} (${fmtInt(ultimaPecas)} pçs)
+              </div>
+              <button type="button" class="btn bg bsm" id="btnPdvRepetirUltima" data-ultima-venda="${esc(ultimaCompra.id)}" ${S.pdvPrecosCarregando ? 'disabled' : ''}>
+                ${ICONS.repeat}<span>Repetir última compra</span>
+              </button>
+            </div>` : ''}
         </div>`;
     }
 
@@ -5437,6 +5532,282 @@
     renderAvisoModal();
   }
 
+  function buildRomaneioData(rota) {
+    const m = calcRotaMetrics(rota);
+    const cliById = new Map(S.clientes.map((c) => [c.id, c]));
+    const paradasNomes = m.paradas.map((p) => p.nome);
+    const resolverParada = (cli, paradaManual = '') => {
+      if (paradaManual && paradasNomes.includes(paradaManual)) return paradaManual;
+      if (cli?.rota_parada && paradasNomes.includes(cli.rota_parada)) return cli.rota_parada;
+      const cidNorm = foldText(cli?.cidade || '');
+      if (cidNorm) {
+        const match = m.paradas.find((p) => {
+          const pn = foldText(p.cidade || p.nome);
+          return pn && (cidNorm.includes(pn) || pn.includes(cidNorm));
+        });
+        if (match) return match.nome;
+      }
+      return paradaManual || 'Outras entregas (sem parada definida)';
+    };
+
+    const entregas = [];
+    const prodMap = new Map();
+    const somarProd = (codigo, nome, qtd) => {
+      const key = codigo || nome;
+      const cur = prodMap.get(key) || { codigo: codigo || '—', nome: nome || codigo || 'Produto', qtd: 0, pedidos: 0 };
+      cur.qtd += Number(qtd || 0);
+      cur.pedidos += 1;
+      prodMap.set(key, cur);
+    };
+
+    for (const v of m.vendasCiclo) {
+      const cli = cliById.get(v.cliente_ref_id);
+      const its = (S.vendaItensByVenda[v.id] || []).map((it) => ({
+        codigo: it.produto_codigo || '',
+        nome: it.produto_nome || S.produtos.find((p) => p.codigo === it.produto_codigo)?.nome || it.produto_codigo || 'Item',
+        qtd: Number(it.qtd || 0),
+      }));
+      for (const it of its) somarProd(it.codigo, it.nome, it.qtd);
+      entregas.push({
+        tipo: 'Venda',
+        parada: resolverParada(cli),
+        cliente: v.cliente_nome || cli?.nome || 'Cliente',
+        telefone: cli?.whatsapp || cli?.telefone || '',
+        endereco: [cli?.endereco, cli?.cidade].filter(Boolean).join(' · '),
+        ref: v.numero_pedido || 'Pedido',
+        pagamento: `${v.forma_pagamento || '—'} · ${v.status || ''}`,
+        valor: Number(v.total || 0),
+        pecas: its.reduce((s, x) => s + x.qtd, 0),
+        itens: its,
+        obs: v.observacoes || '',
+      });
+    }
+
+    for (const r of m.rascunhosCiclo) {
+      const cli = cliById.get(r.pedido?.clienteId);
+      const its = (r.pedido?.itens || []).map((it) => ({
+        codigo: it.codigo || '',
+        nome: it.nome || S.produtos.find((p) => p.codigo === it.codigo)?.nome || it.codigo || 'Item',
+        qtd: Number(it.qtd || 0),
+      }));
+      for (const it of its) somarProd(it.codigo, it.nome, it.qtd);
+      const totR = (r.pedido?.itens || []).reduce((s, it) => s + Number(it.preco || 0) * Number(it.qtd || 0), 0);
+      entregas.push({
+        tipo: 'Rascunho',
+        parada: resolverParada(cli),
+        cliente: cli?.nome || r.pedido?.clienteNomeLivre || 'Cliente',
+        telefone: cli?.whatsapp || cli?.telefone || '',
+        endereco: [cli?.endereco, cli?.cidade].filter(Boolean).join(' · '),
+        ref: 'Rascunho aberto',
+        pagamento: r.pedido?.forma ? `${r.pedido.forma} (rascunho)` : 'A definir',
+        valor: totR,
+        pecas: its.reduce((s, x) => s + x.qtd, 0),
+        itens: its,
+        obs: 'Finalizar nota antes da saída',
+      });
+    }
+
+    for (const ex of m.extras) {
+      const cli = m.clientes.find((c) => foldText(c.nome) === foldText(ex.cliente_nome));
+      entregas.push({
+        tipo: 'Manual',
+        parada: resolverParada(cli, ex.parada || ''),
+        cliente: ex.cliente_nome || 'Cliente',
+        telefone: cli?.whatsapp || cli?.telefone || '',
+        endereco: [cli?.endereco, cli?.cidade].filter(Boolean).join(' · '),
+        ref: 'Pedido manual',
+        pagamento: 'Conferir no escritório',
+        valor: Number(ex.valor || 0),
+        pecas: 0,
+        itens: [],
+        obs: ex.obs || '',
+      });
+    }
+
+    const grupos = [];
+    const ordemParadas = [...paradasNomes];
+    for (const e of entregas) {
+      if (!ordemParadas.includes(e.parada)) ordemParadas.push(e.parada);
+    }
+    ordemParadas.forEach((nomeParada, i) => {
+      const list = entregas.filter((e) => e.parada === nomeParada);
+      if (list.length) {
+        const paradaObj = m.paradas.find((p) => p.nome === nomeParada);
+        grupos.push({ ordem: i + 1, nome: nomeParada, obs: paradaObj?.obs || '', entregas: list });
+      }
+    });
+
+    const produtos = [...prodMap.values()].sort((a, b) => b.qtd - a.qtd || a.nome.localeCompare(b.nome, 'pt'));
+    const totalPecas = produtos.reduce((s, p) => s + p.qtd, 0);
+    return { m, entregas, grupos, produtos, totalPecas };
+  }
+
+  function buildRomaneioHtml(rota, { mostrarValores = true } = {}) {
+    const { m, entregas, grupos, produtos, totalPecas } = buildRomaneioData(rota);
+    const emp = getEmpresaAtiva();
+    const saidaTxt = rota.data_proxima_saida ? fmtDateBr(rota.data_proxima_saida) : (rota.dia_semana || 'A definir');
+    return `
+      <div class="rom-preview rom-print">
+        <div class="rom-head">
+          <div style="display:flex;align-items:center;gap:10px">
+            <img src="${LOGO_URL}" alt="CN Variedades" />
+            <div>
+              <div style="font-family:var(--disp);font-weight:800;font-size:17px;color:var(--burg)">ROMANEIO DE CARGA · ${esc(rota.nome)}</div>
+              <div class="csub">${esc(emp.nome_fantasia)} · Saída prevista: <strong>${esc(saidaTxt)}</strong> · Emitido em ${fmtDateTimeBr(new Date().toISOString())}</div>
+            </div>
+          </div>
+          <span class="bdg ${mostrarValores ? 'b-o' : 'b-n'}">${mostrarValores ? 'Via completa (com valores)' : 'Via separação (sem valores)'}</span>
+        </div>
+
+        <div class="rom-kpis">
+          <div class="rom-kpi"><span>Entregas na carga</span><strong>${fmtInt(entregas.length)}</strong></div>
+          <div class="rom-kpi"><span>Peças detalhadas</span><strong>${fmtInt(totalPecas)} un</strong></div>
+          <div class="rom-kpi"><span>Paradas com entrega</span><strong>${fmtInt(grupos.length)}</strong></div>
+          ${mostrarValores ? `<div class="rom-kpi"><span>Valor total da carga</span><strong style="color:var(--red)">${fmtMoney(m.valorAcumulado)}</strong></div>` : ''}
+        </div>
+
+        ${!entregas.length
+          ? '<div class="empty">Nenhum pedido acumulado nesta rota neste ciclo ainda. Lance uma venda com entrega na rota ou clique em <strong>+ Pedido na carga</strong>.</div>'
+          : `
+            <div class="rom-sec-title">
+              <span>1. Lista de separação no estoque (${produtos.length} ${produtos.length === 1 ? 'produto' : 'produtos'})</span>
+              <span class="csub">Marque conforme separar</span>
+            </div>
+            ${produtos.length ? `
+              <table class="rom-tbl">
+                <thead>
+                  <tr>
+                    <th style="width:28px">OK</th>
+                    <th style="width:76px">Código</th>
+                    <th>Produto</th>
+                    <th class="r" style="width:82px">Qtd total</th>
+                    <th class="r" style="width:76px">Pedidos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${produtos.map((p) => `
+                    <tr>
+                      <td><span class="rom-chk"></span></td>
+                      <td><strong>${esc(p.codigo)}</strong></td>
+                      <td>${esc(p.nome)}</td>
+                      <td class="r"><strong>${fmtInt(p.qtd)} un</strong></td>
+                      <td class="r">${fmtInt(p.pedidos)}</td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>` : '<div class="csub" style="margin-bottom:10px">Somente pedidos manuais sem itens detalhados nesta carga.</div>'}
+
+            <div class="rom-sec-title">
+              <span>2. Roteiro de entregas por parada (ordem do caminhão)</span>
+              <span class="csub">${entregas.length} ${entregas.length === 1 ? 'entrega' : 'entregas'}</span>
+            </div>
+            ${grupos.map((g) => `
+              <div class="rom-parada-box">
+                <div class="rom-parada-head">
+                  <span>Parada ${g.ordem}: ${esc(g.nome)}${g.obs ? ` · <small style="font-weight:500">${esc(g.obs)}</small>` : ''}</span>
+                  <span>${g.entregas.length} ${g.entregas.length === 1 ? 'entrega' : 'entregas'}</span>
+                </div>
+                ${g.entregas.map((e) => `
+                  <div class="rom-ent-row">
+                    <div class="rom-ent-top">
+                      <div>
+                        <span class="rom-chk"></span>
+                        <strong>${esc(e.cliente)}</strong>
+                        <span class="bdg ${e.tipo === 'Venda' ? 'b-g' : e.tipo === 'Rascunho' ? 'b-o' : 'b-n'}" style="margin-left:4px">${esc(e.ref)}</span>
+                      </div>
+                      <div style="font-weight:700">
+                        ${mostrarValores ? `${fmtMoney(e.valor)} · ` : ''}<span class="csub">${esc(e.pagamento)}</span>
+                      </div>
+                    </div>
+                    ${e.telefone || e.endereco ? `<div class="csub">${[e.telefone, e.endereco].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+                    ${e.itens.length ? `<div class="csub"><strong>Itens (${fmtInt(e.pecas)} pçs):</strong> ${e.itens.map((it) => `${it.qtd}× ${esc(it.nome)}`).join(' · ')}</div>` : ''}
+                    ${e.obs ? `<div class="csub" style="color:var(--a)">Obs.: ${esc(e.obs)}</div>` : ''}
+                  </div>`).join('')}
+              </div>`).join('')}
+
+            <div class="rom-sign-row">
+              <div><div class="rom-sign-line">Separado / conferido por</div></div>
+              <div><div class="rom-sign-line">Motorista / responsável pela carga</div></div>
+            </div>`}
+      </div>`;
+  }
+
+  function buildRomaneioWppText(rota, { mostrarValores = true } = {}) {
+    const { m, entregas, grupos, produtos, totalPecas } = buildRomaneioData(rota);
+    const saidaTxt = rota.data_proxima_saida ? fmtDateBr(rota.data_proxima_saida) : (rota.dia_semana || 'A definir');
+    const linhas = [
+      `*ROMANEIO DE CARGA · ${rota.nome.toUpperCase()}*`,
+      `Saída: ${saidaTxt} | ${entregas.length} entregas | ${totalPecas} peças${mostrarValores ? ` | Total: *${fmtMoney(m.valorAcumulado)}*` : ''}`,
+      '',
+    ];
+    if (produtos.length) {
+      linhas.push('*SEPARAÇÃO NO ESTOQUE:*');
+      for (const p of produtos) {
+        linhas.push(`- ${p.qtd}x ${p.nome} (Cód. ${p.codigo})`);
+      }
+      linhas.push('');
+    }
+    linhas.push('*ENTREGAS POR PARADA:*');
+    for (const g of grupos) {
+      linhas.push(`\n*${g.ordem}. ${g.nome}*`);
+      for (const e of g.entregas) {
+        linhas.push(`• ${e.cliente} (${e.ref})${mostrarValores ? ` - ${fmtMoney(e.valor)}` : ''} [${e.pagamento}]`);
+        if (e.telefone) linhas.push(`  Tel: ${e.telefone}`);
+        if (e.itens.length) linhas.push(`  Itens: ${e.itens.map((it) => `${it.qtd}x ${it.nome}`).join(', ')}`);
+        if (e.obs) linhas.push(`  Obs: ${e.obs}`);
+      }
+    }
+    return linhas.join('\n');
+  }
+
+  function openRotaRomaneioModal(rota) {
+    let mostrarValores = true;
+
+    function renderRomaneioModal() {
+      const wppTxt = buildRomaneioWppText(rota, { mostrarValores });
+      openModal(`
+        <div class="chead">
+          <div>
+            <div class="ctitle">Romaneio de carga · ${esc(rota.nome)}</div>
+            <div class="csub">Separação consolidada por produto e roteiro de entregas por parada</div>
+          </div>
+          <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+        </div>
+
+        <div class="fbar" style="justify-content:space-between;margin-bottom:12px">
+          <div class="subtabs" role="group" aria-label="Modo do romaneio">
+            <button type="button" class="${mostrarValores ? 'on' : ''}" id="btnRomComVal">Com valores</button>
+            <button type="button" class="${!mostrarValores ? 'on' : ''}" id="btnRomSemVal">Só separação (sem valores)</button>
+          </div>
+          <div class="fbar">
+            <button type="button" class="btn bs bsm" id="btnRomCopiar">Copiar texto</button>
+            <a class="btn bwa bsm" href="https://wa.me/?text=${encodeURIComponent(wppTxt)}" target="_blank" rel="noopener">Enviar no WhatsApp</a>
+            <button type="button" class="btn bp bsm" id="btnRomImprimir">${ICONS.print}Imprimir A4</button>
+          </div>
+        </div>
+
+        ${buildRomaneioHtml(rota, { mostrarValores })}`);
+
+      $('#btnRomComVal')?.addEventListener('click', () => { mostrarValores = true; renderRomaneioModal(); });
+      $('#btnRomSemVal')?.addEventListener('click', () => { mostrarValores = false; renderRomaneioModal(); });
+      $('#btnRomCopiar')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(wppTxt);
+          toast('Romaneio copiado para a área de transferência!');
+        } catch {
+          toast('Não foi possível copiar automaticamente.');
+        }
+      });
+      $('#btnRomImprimir')?.addEventListener('click', () => {
+        const pa = $('#printArea');
+        if (!pa) return;
+        pa.innerHTML = buildRomaneioHtml(rota, { mostrarValores });
+        window.print();
+      });
+    }
+
+    renderRomaneioModal();
+  }
+
   function renderRotas() {
     const metricas = S.rotas.map((r) => ({ rota: r, m: calcRotaMetrics(r) }));
     const liberadas = metricas.filter((x) => x.m.statusEfetivo === 'liberado');
@@ -5527,6 +5898,7 @@
             </div>
             <div class="fbar">
               <button type="button" class="btn bs bsm" id="btnConfigRota">Configurar meta e rota</button>
+              <button type="button" class="btn bs bsm" id="btnRotaRomaneio">${ICONS.print}Romaneio de carga</button>
               <button type="button" class="btn bwa bsm" id="btnAvisarRotaTodos">${ICONS.bell}Avisar clientes (${sm.clientes.length})</button>
             </div>
           </div>
@@ -6315,6 +6687,10 @@
       S.pdvOverrideBy = '';
       render({ id: 'pdvCliSearch', pos: 0 });
     });
+    $('#btnPdvRepetirUltima')?.addEventListener('click', (e) => {
+      const v = S.vendas.find((x) => x.id === e.currentTarget.dataset.ultimaVenda);
+      if (v) void repetirUltimaCompraPdv(v);
+    });
     $('#btnUndoLast')?.addEventListener('click', undoLastAdd);
     $('#btnIrPagamento')?.addEventListener('click', () => {
       if (!S.pdvCart.length) {
@@ -6949,6 +7325,10 @@
     $('#btnConfigRota')?.addEventListener('click', () => {
       const r = rotaSelAtual();
       if (r) openRotaConfigModal(r);
+    });
+    $('#btnRotaRomaneio')?.addEventListener('click', () => {
+      const r = rotaSelAtual();
+      if (r) openRotaRomaneioModal(r);
     });
     $('#btnAvisarRotaTodos')?.addEventListener('click', () => {
       const r = rotaSelAtual();

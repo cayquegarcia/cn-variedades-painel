@@ -1002,8 +1002,64 @@ table { border-collapse: collapse; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
+/* ---------- Repetir última compra no PDV & Romaneio de carga ---------- */
+.pdv-repeat-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-top: 9px; border-top: 1px solid var(--bd);
+}
+.rom-preview {
+  background: #fff; border: 1px solid var(--bd2); border-radius: 14px; padding: 16px 18px;
+  color: #1A1515; font-size: 12.5px; line-height: 1.45;
+}
+.rom-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+  border-bottom: 2px solid var(--burg); padding-bottom: 10px; margin-bottom: 12px;
+}
+.rom-head img { height: 34px; width: auto; max-width: 105px; object-fit: contain; }
+.rom-kpis {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px;
+  margin-bottom: 14px;
+}
+.rom-kpi {
+  background: #FAF7F6; border: 1px solid var(--bd); border-radius: 10px; padding: 8px 10px;
+}
+.rom-kpi span { display: block; font-size: 11px; color: var(--mut); }
+.rom-kpi strong { font-family: var(--disp); font-size: 15px; color: var(--txt); }
+.rom-sec-title {
+  font-family: var(--disp); font-weight: 700; font-size: 14px; color: var(--burg);
+  margin: 14px 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.rom-tbl { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 8px; }
+.rom-tbl th {
+  text-align: left; padding: 6px 8px; background: var(--burg); color: #fff; font-weight: 600; font-size: 11px;
+}
+.rom-tbl td { padding: 6px 8px; border-bottom: 1px solid #ECE6E6; vertical-align: top; }
+.rom-tbl .r { text-align: right; }
+.rom-chk {
+  display: inline-block; width: 14px; height: 14px; border: 1.5px solid #5C2430; border-radius: 3px;
+  vertical-align: middle; margin-right: 4px;
+}
+.rom-parada-box {
+  border: 1px solid var(--bd2); border-radius: 11px; margin-bottom: 10px; overflow: hidden;
+  page-break-inside: avoid; break-inside: avoid;
+}
+.rom-parada-head {
+  background: #F6F0EE; padding: 7px 11px; font-weight: 700; color: var(--burg);
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.rom-ent-row {
+  padding: 8px 11px; border-top: 1px solid #EFEAE9; display: flex; flex-direction: column; gap: 3px;
+}
+.rom-ent-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.rom-sign-row {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 20px; padding-top: 12px;
+  border-top: 1px dashed var(--bd2);
+}
+.rom-sign-line { border-top: 1px solid #666; padding-top: 4px; margin-top: 24px; font-size: 11px; color: #555; text-align: center; }
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
+@page romaneio { size: A4 portrait; margin: 10mm; }
 @media print {
   @page { size: A5 landscape; margin: 6mm; }
   body { background: #fff !important; }
@@ -1011,4 +1067,6 @@ table { border-collapse: collapse; }
   #printArea { display: block !important; width: 100%; }
   .a5-preview { border: none !important; border-radius: 0 !important; padding: 0 !important; box-shadow: none !important; }
   .a5-ribbon { display: none !important; }
+  .rom-print { page: romaneio; }
+  .rom-preview { border: none !important; border-radius: 0 !important; padding: 0 !important; }
 }
