@@ -3499,7 +3499,7 @@
                   <button type="button" class="pdv-x" data-qty-remove="${esc(it.codigo)}" title="Tirar item">×</button>
                 </div>`
                 ).join('')
-              : '<div class="empty" style="padding:20px 12px">Nenhum produto ainda.<br>Digite o código ou toque no catálogo ao lado.</div>'
+              : '<div class="empty" style="padding:20px 12px">Nenhum produto ainda.<br>Digite o código ou nome do produto na busca acima.</div>'
           }
         </div>
         <div class="pdv-total">
@@ -3771,7 +3771,6 @@
           </div>
           <div class="pdv-hint">Enter abre a quantidade. Atalho rápido: <strong>12*código</strong> lança direto e já limpa para o próximo.</div>
           ${renderPdvLastHtml()}
-          ${renderPdvQuickShelf()}
         </div>
         ${renderPdvTicketHtml(t.total)}
       </div>`}
