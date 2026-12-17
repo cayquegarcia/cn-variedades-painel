@@ -715,29 +715,51 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
   background: #fff; border: 1px solid var(--bd); border-radius: 16px; padding: 10px 14px;
   box-shadow: var(--shadow-sm);
 }
-.pdv-steps {
-  display: inline-flex; align-items: center; gap: 4px;
-  background: var(--fill); padding: 3px; border-radius: 11px;
+.pdv-steps,
+.pdv-emp-switch {
+  display: inline-flex; align-items: center; gap: 8px;
 }
-.pdv-step-btn {
-  border: none; background: transparent; padding: 6px 12px; border-radius: 8px;
-  font-size: 13px; font-weight: 600; color: var(--mut); display: inline-flex; align-items: center; gap: 6px;
-  transition: background 0.15s, color 0.15s;
+.pdv-step-btn,
+.pdv-emp-switch button,
+.pdv-topbar .btn-draft {
+  min-height: 40px; padding: 0 13px; border-radius: 12px;
+  font-size: 13.5px; font-weight: 700; line-height: 1.2;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s, transform 0.1s;
 }
-.pdv-step-btn.on { background: #fff; color: var(--txt); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+.pdv-step-btn,
+.pdv-emp-switch button {
+  background: linear-gradient(180deg, #FFFFFF, #F8F4F3);
+  border: 1.5px solid var(--bd2);
+  color: var(--txt2);
+  box-shadow: 0 2px 6px rgba(36, 20, 20, 0.05);
+}
+.pdv-step-btn:hover:not(:disabled):not(.on),
+.pdv-emp-switch button:hover:not(:disabled):not(.on) {
+  background: linear-gradient(180deg, #FFFFFF, #F2ECEA);
+  border-color: rgba(36, 20, 20, 0.24);
+  color: var(--txt);
+}
+.pdv-step-btn:active:not(:disabled),
+.pdv-emp-switch button:active:not(:disabled) { transform: scale(0.97); }
+.pdv-step-btn:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
+.pdv-step-btn.on {
+  background: linear-gradient(180deg, #FFFFFF, #FFF4F5);
+  border-color: rgba(196, 18, 48, 0.55);
+  color: var(--txt);
+  box-shadow: 0 2px 8px rgba(196, 18, 48, 0.14);
+}
 .pdv-step-num {
-  width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; flex-shrink: 0;
   font-size: 11px; font-weight: 700; background: var(--fill2); color: var(--txt2);
 }
 .pdv-step-btn.on .pdv-step-num { background: var(--red); color: #fff; }
-.pdv-emp-switch {
-  display: inline-flex; background: var(--fill); padding: 3px; border-radius: 11px; gap: 2px;
+.pdv-emp-switch button.on {
+  background: linear-gradient(180deg, #6E2C3A, var(--burg));
+  border-color: var(--burg);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(92, 36, 48, 0.24);
 }
-.pdv-emp-switch button {
-  border: none; background: transparent; padding: 5px 11px; border-radius: 8px;
-  font-size: 12.5px; font-weight: 600; color: var(--txt2);
-}
-.pdv-emp-switch button.on { background: var(--burg); color: #fff; box-shadow: 0 1px 3px rgba(92, 36, 48, 0.25); }
 
 .pdv-cli-card {
   background: #fff; border: 1px solid var(--bd); border-radius: 18px; padding: 13px 15px;
@@ -929,6 +951,32 @@ table { border-collapse: collapse; }
   .kval { font-size: 21px; }
   .g2, .geq, .pdvgrid, .fgrid2, .fgrid3 { grid-template-columns: 1fr; }
   .pdv-workspace, .pdv-sale, .pdv-pay-grid { grid-template-columns: minmax(0, 1fr); }
+  .pdv-topbar {
+    flex-direction: column; align-items: stretch; gap: 8px; padding: 12px;
+  }
+  .pdv-topbar > .fbar {
+    width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px !important; align-items: stretch;
+  }
+  .pdv-topbar > .fbar:first-child {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pdv-steps,
+  .pdv-emp-switch {
+    width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px; align-items: stretch;
+  }
+  .pdv-step-btn,
+  .pdv-emp-switch button,
+  .pdv-topbar .btn-draft {
+    width: 100%; min-width: 0; height: 100%; min-height: 48px;
+    padding: 6px 8px; border-radius: 12px;
+    font-size: 13.5px; font-weight: 700; line-height: 1.15;
+    white-space: normal; text-align: center; gap: 5px;
+  }
+  .pdv-topbar .btn-draft svg { width: 15px; height: 15px; flex-shrink: 0; margin-left: 0; }
+  .pdv-topbar .btn-draft .draft-count { flex-shrink: 0; min-width: 20px; height: 20px; font-size: 11px; }
+  .pdv-topbar > .fbar:last-child > .btn-draft:only-child { grid-column: 1 / -1; }
   .pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .pimg { height: 128px; }
   .pdv-search { font-size: 17px; }
