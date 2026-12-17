@@ -258,21 +258,38 @@
 
   $('#modalBg').addEventListener('click', (e) => {
     if (e.target.id === 'modalBg') {
+      focusPdvSearchNow();
       closeModal();
-      focusPdvSearchSoon();
     }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     const bg = $('#modalBg');
     if (!bg.classList.contains('open')) return;
+    focusPdvSearchNow();
     closeModal();
-    focusPdvSearchSoon();
   });
+
+  function normalizarPrazoCustom(valor) {
+    const n = parseInt(valor, 10);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+
+  function normalizarDescPct(valor) {
+    const txt = String(valor ?? '').trim().replace(',', '.');
+    if (!/^(\d+(\.\d*)?|\.\d+)?$/.test(txt)) return 0;
+    const n = Number(txt);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+
+  function aplicarMinimosPagamentoPdv() {
+    S.pdvPrazoCustom = normalizarPrazoCustom(S.pdvPrazoCustom);
+    S.pdvDescPct = normalizarDescPct(S.pdvDescPct);
+  }
 
   function getPrazoDiasAtual() {
     if (S.pdvForma !== 'A prazo') return 0;
-    if (S.pdvPrazoMode === 'custom') return Math.max(1, parseInt(S.pdvPrazoCustom, 10) || 1);
+    if (S.pdvPrazoMode === 'custom') return normalizarPrazoCustom(S.pdvPrazoCustom);
     return parseInt(S.pdvPrazoMode, 10) || 30;
   }
 
@@ -2158,7 +2175,7 @@
   function pdvTotals() {
     const cli = S.clientes.find((c) => c.id === S.pdvClientId);
     const subtotal = S.pdvCart.reduce((s, it) => s + it.preco * it.qtd, 0);
-    const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
+    const descPct = normalizarDescPct(S.pdvDescPct);
     const descVal = subtotal * (descPct / 100);
     const total = Math.max(0, subtotal - descVal);
     const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
@@ -2242,6 +2259,7 @@
 
   async function salvarRascunhoPdv() {
     if (!S.pdvCart.length || S.pdvSalvando || S.pdvBusy) return false;
+    aplicarMinimosPagamentoPdv();
     const usuarioId = S.session?.user?.id;
     const atual = S.pdvRascunho;
     const pedido = {
@@ -2550,7 +2568,10 @@
       if (warnEl) warnEl.style.display = q > estoque ? 'block' : 'none';
     }
 
-    const keepFocusOnPress = (el) => el?.addEventListener('mousedown', (ev) => ev.preventDefault());
+    const keepFocusOnPress = (el) => {
+      el?.addEventListener('pointerdown', (ev) => ev.preventDefault());
+      el?.addEventListener('mousedown', (ev) => ev.preventDefault());
+    };
     keepFocusOnPress($('#aqQuickSubmit'));
     keepFocusOnPress($('#aqMinus'));
     keepFocusOnPress($('#aqPlus'));
@@ -2597,16 +2618,16 @@
         return;
       }
       const q = Math.max(1, rawQty);
-      closeModal();
+      // Ordem importa no iPhone: a busca recebe o foco (dentro do mesmo toque) antes de o modal sumir.
       addToCart(codigo, q, { replace: editMode, preco: precoInp ? Number(precoInp.value) : null });
+      if (document.activeElement?.id !== 'pdvSearch') focusPdvSearchNow();
+      closeModal();
       toast(editMode ? `Quantidade atualizada para ${q}x ${prod.nome}` : `+${q}x ${prod.nome} adicionados ao pedido!`);
     });
 
     syncPreview();
-    setTimeout(() => {
-      inp.focus();
-      inp.select();
-    }, 30);
+    inp.focus();
+    inp.select();
   }
 
   function changeCartQty(codigo, delta) {
@@ -2636,6 +2657,7 @@
 
   async function fecharVenda() {
     if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando || S.pdvPrecosCarregando) return;
+    aplicarMinimosPagamentoPdv();
     if (!S.pdvForma) {
       toast('Escolha a forma de pagamento antes de finalizar.');
       return;
@@ -3631,7 +3653,7 @@
                       S.pdvPrazoMode === 'custom'
                         ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
                             <span style="font-size:12px;font-weight:600">Dias</span>
-                            <input class="inp inp-sm" id="pdvPrazoCustomInp" type="number" min="1" max="365" value="${S.pdvPrazoCustom}" style="width:90px" />
+                            <input class="inp inp-sm" id="pdvPrazoCustomInp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${esc(String(S.pdvPrazoCustom))}" style="width:90px" />
                           </div>`
                         : ''
                     }
@@ -3692,7 +3714,7 @@
             <div class="fgrid2">
               <div class="field">
                 <label>Desconto (%)</label>
-                <input class="inp inp-sm" id="pdvDescInp" type="number" min="0" max="50" step="0.5" value="${S.pdvDescPct}" />
+                <input class="inp inp-sm" id="pdvDescInp" type="text" inputmode="decimal" autocomplete="off" value="${esc(String(S.pdvDescPct).replace('.', ','))}" />
               </div>
               <div class="field">
                 <label>Entrega</label>
@@ -7085,15 +7107,50 @@
         render();
       });
     });
-    $('#pdvPrazoCustomInp')?.addEventListener('input', (e) => {
-      S.pdvPrazoCustom = Math.max(1, parseInt(e.target.value, 10) || 1);
-      render({ id: 'pdvPrazoCustomInp', pos: e.target.selectionStart });
-    });
-    $('#pdvDescInp')?.addEventListener('input', (e) => {
-      S.pdvDescPct = Math.max(0, parseFloat(e.target.value) || 0);
-      S.pdvOverrideBy = '';
-      render({ id: 'pdvDescInp', pos: e.target.selectionStart });
-    });
+    // Durante a digitação o campo pode ficar vazio (o cálculo de vencimento/total já usa o mínimo);
+    // o mínimo (1 dia / 0%) só é gravado no campo ao sair dele, ao apertar Enter ou ao confirmar a venda.
+    // Campos type="text" com teclado numérico: só assim o cursor pode ser restaurado depois do render.
+    const bindCampoNumericoPdv = (id, limpar, aoDigitar, aoSair) => {
+      const campo = $(`#${id}`);
+      if (!campo) return;
+      campo.addEventListener('input', (e) => {
+        const bruto = e.target.value;
+        const limpo = limpar(bruto);
+        const pos = Math.max(0, (e.target.selectionStart ?? limpo.length) - (bruto.length - limpo.length));
+        aoDigitar(limpo);
+        render({ id, pos: Math.min(pos, limpo.length) });
+      });
+      campo.addEventListener('blur', (e) => {
+        const alvo = e.target;
+        // O render remove o campo focado e alguns navegadores disparam blur nessa hora; só a saída
+        // real do usuário (campo ainda na página depois do render) aplica o mínimo.
+        queueMicrotask(() => {
+          if (alvo.isConnected) alvo.value = aoSair();
+        });
+      });
+      campo.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.target.blur();
+        }
+      });
+    };
+    bindCampoNumericoPdv(
+      'pdvPrazoCustomInp',
+      (txt) => txt.replace(/\D/g, ''),
+      (valor) => { S.pdvPrazoCustom = valor; },
+      () => String((S.pdvPrazoCustom = normalizarPrazoCustom(S.pdvPrazoCustom))),
+    );
+    bindCampoNumericoPdv(
+      'pdvDescInp',
+      (txt) => {
+        const so = txt.replace(/[^\d.,]/g, '');
+        const i = so.search(/[.,]/);
+        return i < 0 ? so : so.slice(0, i + 1) + so.slice(i + 1).replace(/[.,]/g, '');
+      },
+      (valor) => { S.pdvDescPct = valor; S.pdvOverrideBy = ''; },
+      () => String((S.pdvDescPct = normalizarDescPct(S.pdvDescPct))).replace('.', ','),
+    );
     $('#pdvEntregaSel')?.addEventListener('change', (e) => {
       S.pdvEntrega = e.target.value;
     });
@@ -7842,9 +7899,11 @@
   }
 
   // Global modal close delegate
-  function focusPdvSearchSoon() {
+  // Foco síncrono: no iPhone o teclado só sobe se o foco acontecer dentro do próprio toque/tecla
+  // do usuário. Chamar antes de closeModal(), para o campo ativo não sumir antes da troca de foco.
+  function focusPdvSearchNow() {
     if (S.tab === 'pdv' && S.pdvStep !== 'pagar') {
-      setTimeout(() => $('#pdvSearch')?.focus(), 30);
+      $('#pdvSearch')?.focus();
     }
   }
 
@@ -7862,8 +7921,8 @@
       return;
     }
     if (e.target.closest('[data-close-modal]')) {
+      focusPdvSearchNow();
       closeModal();
-      focusPdvSearchSoon();
     }
   });
 
