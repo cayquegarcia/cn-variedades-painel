@@ -927,10 +927,19 @@ table { border-collapse: collapse; }
   .kgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kcard { padding: 14px; border-radius: 16px; }
   .kval { font-size: 21px; }
-  .g2, .geq, .pdvgrid, .pdv-sale, .fgrid2, .fgrid3 { grid-template-columns: 1fr; }
+  .g2, .geq, .pdvgrid, .fgrid2, .fgrid3 { grid-template-columns: 1fr; }
+  .pdv-workspace, .pdv-sale, .pdv-pay-grid { grid-template-columns: minmax(0, 1fr); }
   .pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .pimg { height: 128px; }
   .pdv-search { font-size: 17px; }
+  .pdv-cli-selected { flex-direction: column; align-items: stretch; }
+  .pdv-cli-name, .pdv-line-name { white-space: normal; }
+  .pdv-cli-name, .pdv-cli-id .csub, #btnPickCliAvulso, .pdv-last-name,
+  .pdv-ticket .csub, .pdv-line-name { overflow-wrap: anywhere; }
+  .pdv-ticket .pdv-line { flex-wrap: wrap; }
+  .pdv-ticket .pdv-line-main { flex-basis: calc(100% - 44px); }
+  .pdv-ticket .pdv-line-sub { flex: 1; min-width: 0; text-align: right; white-space: normal; overflow-wrap: anywhere; }
+  .pdv-ticket .pdv-x { flex-shrink: 0; }
   .cart { position: static; box-shadow: var(--shadow-sm); }
   .pdvlist { max-height: 44vh; }
   .receber-filtros { grid-template-columns: repeat(2, minmax(0, 1fr)); }
