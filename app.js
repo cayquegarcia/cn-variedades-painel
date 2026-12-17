@@ -338,6 +338,7 @@
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
     more: '<svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>',
     chev: '<svg viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></svg>',
+    back: '<svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>',
     store: '<svg viewBox="0 0 24 24"><path d="M4 10v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9"/><path d="M3 6.5 4.5 4h15L21 6.5V8a2.5 2.5 0 0 1-4.5 1.5 2.5 2.5 0 0 1-4.5 0 2.5 2.5 0 0 1-4.5 0A2.5 2.5 0 0 1 3 8V6.5Z"/><path d="M10 20v-5h4v5"/></svg>',
   };
 
@@ -3522,6 +3523,13 @@
     const precisaCadastroPrazo = S.pdvForma === 'A prazo' && !t.cli;
 
     return `
+      <div class="pdv-pay-backbar">
+        <button type="button" class="btn bs pdv-pay-back" id="btnVoltarPedidoPay" aria-label="Voltar para Pedido">
+          ${ICONS.back}
+          <span>Voltar para Pedido</span>
+        </button>
+        <span class="csub">${S.pdvCart.length} ${S.pdvCart.length === 1 ? 'item' : 'itens'} · ${fmtMoney(t.total)}</span>
+      </div>
       <div class="pdv-pay-grid">
         <div style="display:flex;flex-direction:column;gap:14px">
           ${renderPdvClientBlock()}
@@ -6426,6 +6434,9 @@
 
             <header class="ios-top">
               <div class="ios-title">
+                ${S.tab === 'pdv' && S.pdvStep === 'pagar'
+                  ? `<button type="button" class="icon-btn pdv-back-top" id="btnVoltarPedidoTop" aria-label="Voltar para Pedido" title="Voltar para Pedido">${ICONS.back}</button>`
+                  : ''}
                 <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
                 <h1>Venda rápida</h1>
               </div>
@@ -6519,6 +6530,9 @@
           <!-- Mobile iOS Header -->
           <header class="ios-top">
             <div class="ios-title">
+              ${S.tab === 'pdv' && S.pdvStep === 'pagar'
+                ? `<button type="button" class="icon-btn pdv-back-top" id="btnVoltarPedidoTop" aria-label="Voltar para Pedido" title="Voltar para Pedido">${ICONS.back}</button>`
+                : ''}
               <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
               <h1>${cur.id === 'dash' ? 'Início' : cur.id === 'pdv' ? 'Vender' : cur.label}</h1>
             </div>
@@ -6767,10 +6781,14 @@
       toast('Pedido limpo para começar uma venda nova.');
       render({ id: 'pdvCliSearch', pos: 0 });
     });
-    $('#btnStepItens')?.addEventListener('click', () => {
+    const voltarParaPedido = () => {
       S.pdvStep = 'itens';
-      render({ id: 'pdvSearch', pos: 0 });
-    });
+      render();
+      window.scrollTo(0, 0);
+    };
+    $('#btnVoltarPedidoTop')?.addEventListener('click', voltarParaPedido);
+    $('#btnVoltarPedidoPay')?.addEventListener('click', voltarParaPedido);
+    $('#btnStepItens')?.addEventListener('click', voltarParaPedido);
     $('#btnStepPagar')?.addEventListener('click', () => {
       if (!S.pdvCart.length) return;
       S.pdvStep = 'pagar';
@@ -6956,10 +6974,7 @@
       S.pdvPick = 0;
       render();
     });
-    $('#btnVoltarItens')?.addEventListener('click', () => {
-      S.pdvStep = 'itens';
-      render({ id: 'pdvSearch', pos: 0 });
-    });
+    $('#btnVoltarItens')?.addEventListener('click', voltarParaPedido);
     document.querySelectorAll('[data-qty-edit]').forEach((b) => {
       b.addEventListener('click', () => openAddQtyModal(b.dataset.qtyEdit, { editMode: true }));
     });
