@@ -224,18 +224,35 @@
     toast._t = setTimeout(() => el.classList.remove('show'), 3400);
   }
 
+  let modalCleanup = null;
+
   function openModal(html) {
+    if (typeof modalCleanup === 'function') {
+      modalCleanup();
+      modalCleanup = null;
+    }
     const bg = $('#modalBg');
     const box = $('#modalBox');
-    box.classList.remove('mbox-sheet');
+    bg.classList.remove('mbg-qty');
+    bg.style.removeProperty('--vv-h');
+    bg.style.removeProperty('--vv-top');
+    box.classList.remove('mbox-sheet', 'mbox-qty');
     box.innerHTML = html;
     bg.classList.add('open');
     bg.setAttribute('aria-hidden', 'false');
   }
 
   function closeModal() {
+    if (typeof modalCleanup === 'function') {
+      modalCleanup();
+      modalCleanup = null;
+    }
     const bg = $('#modalBg');
-    bg.classList.remove('open');
+    const box = $('#modalBox');
+    bg.classList.remove('open', 'mbg-qty');
+    bg.style.removeProperty('--vv-h');
+    bg.style.removeProperty('--vv-top');
+    box.classList.remove('mbox-qty');
     bg.setAttribute('aria-hidden', 'true');
   }
 
@@ -2398,15 +2415,15 @@
     const estoque = Number(prod.estoque || 0);
 
     openModal(`
-      <div class="chead">
+      <div class="chead aq-head">
         <div>
           <div class="ctitle">${editMode ? 'Alterar quantidade no pedido' : 'Quantas peças?'}</div>
-          <div class="csub">Digite o número e aperte Enter. A busca já volta pronta para o próximo produto.</div>
+          <div class="csub">Digite a quantidade e toque em <strong>↵ ${editMode ? 'Salvar' : 'Adicionar'}</strong> (ou aperte Enter). A busca volta pronta para o próximo produto.</div>
         </div>
         <button class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
 
-      <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:#FAF7F6;border:1px solid var(--bd);border-radius:12px;margin-bottom:13px">
+      <div class="aq-prod">
         <img src="${esc(prod.foto_url)}" alt="" class="thumblg" />
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -2429,21 +2446,29 @@
           <span class="csub">Mínimo ${fmtMoney(existing.preco_minimo)}. Abaixo disso, precisa de aprovação.</span>
         </div>` : ''}
         <div>
-          <div class="klbl" style="margin-bottom:6px">Quantidade desejada</div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <button type="button" class="btn bs" id="aqMinus" style="width:44px;height:44px;font-size:18px;font-weight:800">−</button>
+          <div class="aq-qty-top">
+            <div class="klbl" style="margin:0">Quantidade desejada</div>
+            <div id="aqSubInline" class="aq-sub-inline">${fmtMoney(preco * (Number(initialQty) || 1))}</div>
+          </div>
+          <div class="aq-input-row">
+            <button type="button" class="btn bs aq-step" id="aqMinus" aria-label="Diminuir quantidade">−</button>
             <input
-              class="inp"
+              class="inp aq-input"
               id="aqInput"
               type="number"
               inputmode="numeric"
+              enterkeyhint="done"
               min="1"
               step="1"
               required
+              placeholder="Qtd"
               value="${initialQty}"
-              style="text-align:center;font-family:var(--disp);font-size:22px;font-weight:800;height:44px"
             />
-            <button type="button" class="btn bs" id="aqPlus" style="width:44px;height:44px;font-size:18px;font-weight:800">+</button>
+            <button type="button" class="btn bs aq-step" id="aqPlus" aria-label="Aumentar quantidade">+</button>
+            <button type="submit" class="btn bp aq-enter-btn" id="aqQuickSubmit" aria-label="${editMode ? 'Salvar quantidade' : 'Adicionar ao pedido'}">
+              <span class="aq-enter-key" aria-hidden="true">↵</span>
+              <span>${editMode ? 'Salvar' : 'Adicionar'}</span>
+            </button>
           </div>
         </div>
 
@@ -2493,16 +2518,43 @@
       </form>
     `);
 
+    const bg = $('#modalBg');
+    const box = $('#modalBox');
+    bg.classList.add('mbg-qty');
+    box.classList.add('mbox-qty');
+    if (window.visualViewport) {
+      const syncVv = () => {
+        bg.style.setProperty('--vv-h', `${Math.round(window.visualViewport.height)}px`);
+        bg.style.setProperty('--vv-top', `${Math.max(0, Math.round(window.visualViewport.offsetTop))}px`);
+      };
+      syncVv();
+      window.visualViewport.addEventListener('resize', syncVv);
+      window.visualViewport.addEventListener('scroll', syncVv);
+      modalCleanup = () => {
+        window.visualViewport.removeEventListener('resize', syncVv);
+        window.visualViewport.removeEventListener('scroll', syncVv);
+      };
+    }
+
     const inp = $('#aqInput');
     const precoInp = $('#aqPreco');
     const subEl = $('#aqSubVal');
+    const subInlineEl = $('#aqSubInline');
     const warnEl = $('#aqWarn');
 
     function syncPreview() {
       const q = Math.max(1, parseInt(inp.value, 10) || 1);
-      subEl.textContent = fmtMoney((precoInp ? Number(precoInp.value) : preco) * q);
+      const subTxt = fmtMoney((precoInp ? Number(precoInp.value) : preco) * q);
+      subEl.textContent = subTxt;
+      if (subInlineEl) subInlineEl.textContent = subTxt;
       if (warnEl) warnEl.style.display = q > estoque ? 'block' : 'none';
     }
+
+    const keepFocusOnPress = (el) => el?.addEventListener('mousedown', (ev) => ev.preventDefault());
+    keepFocusOnPress($('#aqQuickSubmit'));
+    keepFocusOnPress($('#aqMinus'));
+    keepFocusOnPress($('#aqPlus'));
+    document.querySelectorAll('[data-aq-set], [data-aq-add]').forEach(keepFocusOnPress);
 
     inp.addEventListener('input', syncPreview);
     precoInp?.addEventListener('input', syncPreview);
@@ -2538,9 +2590,15 @@
 
     $('#frmAddQty')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const q = Math.max(1, parseInt(inp.value, 10) || 1);
-      addToCart(codigo, q, { replace: editMode, preco: precoInp ? Number(precoInp.value) : null });
+      const rawQty = parseInt(inp.value, 10);
+      if (!Number.isFinite(rawQty) || rawQty < 1) {
+        inp.focus();
+        inp.reportValidity?.();
+        return;
+      }
+      const q = Math.max(1, rawQty);
       closeModal();
+      addToCart(codigo, q, { replace: editMode, preco: precoInp ? Number(precoInp.value) : null });
       toast(editMode ? `Quantidade atualizada para ${q}x ${prod.nome}` : `+${q}x ${prod.nome} adicionados ao pedido!`);
     });
 
