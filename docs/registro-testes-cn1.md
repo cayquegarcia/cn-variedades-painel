@@ -6,7 +6,7 @@ num PostgreSQL 16 local e descartável. Nada foi aplicado no Supabase real.
 ## Como rodar
 
 ```bash
-# 1) Banco: dry-run, migração, 6 cenários, rollback e reaplicação
+# 1) Banco: dry-run, migração, cenários C1–C7, rollback, reaplicação e concorrência
 #    (precisa de psql/createdb/pg_dump apontando para um Postgres LOCAL de teste)
 scripts/testar-cn1.sh caminho/para/cn1-schema-sanitizado-e-seed-sintetico.sql
 
@@ -96,7 +96,8 @@ saldo anterior e permissões são testados como `authenticated`, igual ao Supaba
 
 - A tela no navegador contra um Supabase (não há projeto de teste com a migração); as contas da
   tela foram testadas isoladas em Node e a sintaxe do `app.js` foi checada.
-- Corrida real entre duas baixas simultâneas (o código usa trava por chave e `FOR UPDATE` no cliente).
+- Corrida entre duas BAIXAS simultâneas no mesmo cliente (a corrida cancelamento x baixa foi testada na rodada 2;
+  baixa x baixa usa a mesma trava do cliente e a chave de idempotência).
 
 ## Pontos que mudaram ou ficaram de fora em relação ao briefing v3
 
@@ -128,3 +129,50 @@ saldo anterior e permissões são testados como `authenticated`, igual ao Supaba
   A trava `CHECK (valor_pago BETWEEN 0 AND total)` limita o estrago, mas vale revisar.
 - No seed, `cn_privado.concluir_v2` não tem `EXECUTE` para `authenticated`; conferir no banco real
   se é só efeito da sanitização.
+
+## Rodada 2 (pedido de revisão de 18/12/2026, decisões 1B e 2A)
+
+### O que mudou
+
+1. **Ordem de travas (deadlock).** `cancelar_venda_cn` agora lê o `cliente_ref_id` sem trava, trava
+   o **cliente** (`FOR UPDATE`) e só depois trava a **venda**, conferindo de novo o status. Se o
+   cliente da venda mudar no meio, recusa com "A venda mudou enquanto você cancelava". A devolução
+   de estoque segue a ordem de código (igual ao `concluir_v2`).
+   Conferido: `lancar_saldo_receber_cn`, `registrar_pagamento_cliente_v2_cn` e `concluir_v2` já
+   travam o cliente antes de mexer em vendas/produtos; não precisaram mudar.
+2. **Decisão 1B (vencido não bloqueia sem saída).** `concluir_v2` continua recalculando o saldo
+   antes do limite, mas agora junta **motivos específicos** e devolve na mensagem:
+   - "cliente com R$ X vencido em N nota(s)"; "limite de crédito estourado (disponível R$ X, venda R$ Y)";
+   - "<produto> abaixo do preço mínimo"; "desconto de X% acima do permitido (Y%)"; "cliente bloqueado no cadastro".
+   - Vendedor: "Venda precisa de liberação: … Chame o gerente para liberar."
+   - Gerente/dono sem aprovar: "Venda precisa de aprovação: … Toque em "Aprovar esta venda"…".
+   - Gerente/dono com aprovação: fecha, grava `abaixo_minimo_autorizado_por` e a auditoria
+     `liberacao_venda` com `motivos`, `aprovado_por` e `papel_aprovador`.
+3. **PDV:** aviso em destaque antes de finalizar ("Cliente com R$ X vencido em N nota(s)"), lista dos
+   motivos, botão "Aprovar esta venda" para gerente/dono ("Fica registrado quem aprovou") e, para
+   vendedor, "Chame o gerente para liberar" (ou guardar rascunho).
+4. **Decisão 2A:** políticas `vendas_cn_baixa` / `gestao_cn` **não** foram mexidas (tarefa separada).
+
+### Testes novos
+
+- **C7 (14 verificações)** em `04_testes_6_cenarios.sql`: vendedor bloqueado com a mensagem certa
+  (R$ 750,50 vencido em 2 notas) e nada gravado; dono sem aprovação recebe o pedido de aprovação;
+  dono com aprovação fecha e o aprovador fica gravado na venda e na auditoria; mensagens específicas
+  de preço mínimo, desconto e limite (esta sem citar vencido).
+- **`scripts/testar-cn1-concorrencia.sh`** (etapa 7/7 da bateria): duas sessões reais, ordem forçada
+  por uma 3ª sessão que segura o cliente. Cenários D1 (baixa FIFO → cancela), D2 (baixa na nota →
+  cancela), D3 (cancela → baixa na nota), D4 (cancela → baixa FIFO) e D5 (8 corridas livres).
+  Invariantes: nenhuma nota Cancelado com `valor_pago > 0`; pagamentos = alocações + crédito;
+  `valor_usado` = restante; `valor_pago` = alocações.
+- **Contraprova:** o mesmo script com a migração da rodada 1 (`365a064`) dá "deadlock detected" em
+  D1/D2 e em 7 de 8 corridas do D5. Ou seja, o teste pega o problema e a correção resolve.
+
+### Resultado da rodada 2
+
+| Etapa | Resultado |
+|---|---|
+| `scripts/testar-cn1.sh` (7 etapas) | OK: dry-run, migração, C1–C7 **65 verificações, 0 falhas**, rollback idêntico, reaplicação |
+| Concorrência (etapa 7) | OK: **63 verificações, 0 falhas**, 0 deadlocks |
+| Contraprova com a migração antiga | deadlock em D1, D2 e 7/8 do D5 (esperado) |
+| `node scripts/testar-cn1-tela.js app.js` | OK: 17 verificações |
+| `node --check app.js` / `sw.js` | OK |

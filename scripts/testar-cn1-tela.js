@@ -27,4 +27,21 @@ const k1 = h.novaChaveIdempotencia(), k2 = h.novaChaveIdempotencia();
 assert.match(k1, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/); assert.notEqual(k1, k2);
 const h2 = f(S, fmtMoney, {}); // navegador sem crypto: fallback
 assert.match(h2.novaChaveIdempotencia(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-console.log('HELPERS_OK (12 verificações)');
+// CN-1 decisão 1B: aviso de vencido no PDV (vencidoCliente / textoVencido)
+const vi = src.indexOf('  function vencidoCliente'), vf = src.indexOf('  // ---------- PDV Actions');
+assert.ok(vi > 0 && vf > vi, 'trecho vencidoCliente encontrado');
+const g = new Function('S', 'fmtMoney', 'window', 'addDaysIso', src.slice(ini, fim) + src.slice(vi, vf) + '; return {vencidoCliente, textoVencido};');
+const S2 = { empresas: [], vendas: [], vendasReceber: [
+  { id: 'v1', cliente_ref_id: 'k', status: 'Em aberto', total: 500, valor_pago: 0, data_vencimento: '2026-12-13' },   // venceu, cadastro ainda "Em aberto"
+  { id: 'v2', cliente_ref_id: 'k', status: 'Vencido', total: 300, valor_pago: 49.5, data_vencimento: '2026-12-01' },
+  { id: 'v3', cliente_ref_id: 'k', status: 'Em aberto', total: 900, valor_pago: 0, data_vencimento: '2027-01-30' },  // a vencer: não conta
+  { id: 'v4', cliente_ref_id: 'k', status: 'Pago', total: 100, valor_pago: 100, data_vencimento: '2026-11-01' } ] };
+const g1 = g(S2, (n) => 'R$ ' + Number(n).toFixed(2).replace('.', ','), {}, () => '2026-12-18');
+const vk = g1.vencidoCliente({ id: 'k', valor_vencido: 0 });
+assert.deepEqual(vk, { valor: 750.5, qtd: 2 });
+assert.equal(g1.textoVencido(vk), 'Cliente com R$ 750,50 vencido em 2 nota(s)');
+const vs = g1.vencidoCliente({ id: 'sem-notas-visiveis', valor_vencido: 120 }); // vendedor sem acesso às notas: usa o cadastro
+assert.deepEqual(vs, { valor: 120, qtd: 0 });
+assert.equal(g1.textoVencido(vs), 'Cliente com R$ 120,00 vencido');
+assert.deepEqual(g1.vencidoCliente(null), { valor: 0, qtd: 0 });
+console.log('HELPERS_OK (17 verificações)');

@@ -75,6 +75,15 @@ BEGIN
   RETURN v;
 END $$;
 
+-- so_login esperando erro (fechamento de venda); devolve a mensagem ou NULL
+CREATE FUNCTION cn1_teste.erro_login(p_uid uuid, p_sql text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM cn1_teste.so_login(p_uid, p_sql);
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  RETURN SQLERRM;
+END $$;
+
 -- Igual, mas espera erro; devolve a mensagem (NULL se não deu erro)
 CREATE FUNCTION cn1_teste.erro_como(p_uid uuid, p_sql text) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
@@ -283,6 +292,64 @@ BEGIN
     WHERE v.valor_pago <> COALESCE((SELECT sum(a.valor_aplicado) FROM public.pagamento_alocacoes a WHERE a.venda_id = v.id), 0)
       AND v.status IN ('Em aberto','Vencido')),
     'C6 valor_pago das notas abertas = soma das alocações');
+END $$;
+
+-- ---------------------------------------------------------------------------
+-- Cenário 7 (decisão 1B): cliente com nota vencida no PDV
+--   vendedor é barrado com o motivo certo; dono/gerente sem aprovação também;
+--   dono com aprovação fecha a venda e o aprovador fica registrado.
+--   Outros motivos (preço mínimo, limite) também aparecem por extenso.
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE c uuid; c2 uuid; msg text; r jsonb; vid uuid; aud record; itens text;
+BEGIN
+  itens := $i$jsonb_build_array(jsonb_build_object('codigo','TESTE-001','qtd',1,'preco',370))$i$;
+  c := cn1_teste.cliente('Teste C7 Vencido');
+  PERFORM cn1_teste.nota(c, cn1_teste.cn(), 500, current_date - 5, now() - interval '40 days');
+  PERFORM cn1_teste.nota(c, cn1_teste.cn(), 250.5, current_date - 1, now() - interval '31 days');
+  -- deixa o cadastro "desatualizado" (como estaria antes do recálculo): o fechamento recalcula sozinho
+  UPDATE public.vendas SET status = 'Em aberto' WHERE cliente_ref_id = c;
+  UPDATE public.clientes SET valor_vencido = 0 WHERE id = c;
+
+  msg := cn1_teste.erro_login(cn1_teste.vendedor(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, %L::uuid, %L, %L, %L, 30, 0, %L, NULL, %s)::text',
+           cn1_teste.cn(), c, 'x', 'Balcão', 'A prazo', 'Retira no balcão', itens));
+  PERFORM cn1_teste.ok(msg LIKE 'Venda precisa de liberação: cliente com R$ 750,50 vencido em 2 nota(s)%', 'C7 vendedor barrado com valor e quantidade de notas vencidas: ' || coalesce(msg,'(sem erro)'));
+  PERFORM cn1_teste.ok(msg LIKE '%Chame o gerente para liberar.', 'C7 vendedor recebe "chame o gerente para liberar"');
+  PERFORM cn1_teste.ok(msg NOT LIKE '%abaixo do mínimo, fora do limite%', 'C7 frase genérica antiga não aparece mais');
+  PERFORM cn1_teste.ok((SELECT count(*) FROM public.vendas WHERE cliente_ref_id = c) = 2, 'C7 venda barrada não grava nada');
+
+  msg := cn1_teste.erro_login(cn1_teste.dono(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, %L::uuid, %L, %L, %L, 30, 0, %L, NULL, %s)::text',
+           cn1_teste.cn(), c, 'x', 'Balcão', 'A prazo', 'Retira no balcão', itens));
+  PERFORM cn1_teste.ok(msg LIKE 'Venda precisa de aprovação: cliente com R$ 750,50 vencido em 2 nota(s)%Aprovar esta venda%', 'C7 dono sem aprovação recebe o motivo e o caminho');
+
+  r := cn1_teste.so_login(cn1_teste.dono(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, %L::uuid, %L, %L, %L, 30, 0, %L, %L, %s)::text',
+           cn1_teste.cn(), c, 'x', 'Balcão', 'A prazo', 'Retira no balcão', 'dono.teste@exemplo.invalid', itens))::jsonb;
+  vid := (r->>'id')::uuid;
+  PERFORM cn1_teste.ok(vid IS NOT NULL AND (SELECT status FROM public.vendas WHERE id = vid) = 'Em aberto', 'C7 dono com aprovação fecha a venda a prazo');
+  PERFORM cn1_teste.ok((SELECT abaixo_minimo_autorizado_por FROM public.vendas WHERE id = vid) = 'dono.teste@exemplo.invalid', 'C7 aprovador gravado na venda');
+  SELECT * INTO aud FROM public.auditoria WHERE acao = 'liberacao_venda' AND registro_id = vid::text;
+  PERFORM cn1_teste.ok(FOUND AND aud.usuario_email = 'dono.teste@exemplo.invalid', 'C7 auditoria registra quem aprovou');
+  PERFORM cn1_teste.ok(aud.detalhes->'motivos'->>0 LIKE 'cliente com R$ 750,50 vencido em 2 nota(s)', 'C7 auditoria guarda o motivo da liberação');
+  PERFORM cn1_teste.ok((SELECT valor_vencido FROM public.clientes WHERE id = c) = 750.50 AND (SELECT valor_usado FROM public.clientes WHERE id = c) = 1120.50,
+                       'C7 saldo recalculado: vencido 750,50 e usado 1120,50');
+
+  -- preço mínimo: motivo próprio, mesmo à vista
+  msg := cn1_teste.erro_login(cn1_teste.vendedor(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, NULL, %L, %L, %L, 0, 0, %L, NULL, %s)::text',
+           cn1_teste.cn(), 'x', 'Balcão', 'Pix', 'Retira no balcão', $i$jsonb_build_array(jsonb_build_object('codigo','TESTE-001','qtd',1,'preco',200))$i$));
+  PERFORM cn1_teste.ok(msg LIKE 'Venda precisa de liberação: Lote Enxoval Sintetico (Teste) abaixo do preço mínimo%', 'C7 preço mínimo tem mensagem própria');
+
+  -- desconto acima do permitido
+  msg := cn1_teste.erro_login(cn1_teste.vendedor(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, NULL, %L, %L, %L, 0, 15, %L, NULL, %s)::text',
+           cn1_teste.cn(), 'x', 'Balcão', 'Pix', 'Retira no balcão', itens));
+  PERFORM cn1_teste.ok(msg LIKE '%desconto de 15% acima do permitido (10%)%', 'C7 desconto acima do permitido tem mensagem própria');
+
+  -- limite estourado, sem vencido
+  c2 := cn1_teste.cliente('Teste C7 Limite');
+  UPDATE public.clientes SET limite_credito = 300 WHERE id = c2;
+  msg := cn1_teste.erro_login(cn1_teste.vendedor(), format('SELECT public.fechar_venda_v2_cn(%L::uuid, %L::uuid, %L, %L, %L, 30, 0, %L, NULL, %s)::text',
+           cn1_teste.cn(), c2, 'x', 'Balcão', 'A prazo', 'Retira no balcão', itens));
+  PERFORM cn1_teste.ok(msg LIKE 'Venda precisa de liberação: limite de crédito estourado (disponível R$ 300,00, venda R$ 370,00)%', 'C7 limite estourado tem mensagem própria');
+  PERFORM cn1_teste.ok(msg NOT LIKE '%vencido%', 'C7 limite estourado não fala em vencido');
 END $$;
 
 DROP SCHEMA cn1_teste CASCADE;

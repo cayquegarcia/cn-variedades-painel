@@ -598,6 +598,8 @@ declare
   meio_valido boolean;
   varejo boolean;
   bloqueio boolean := false;
+  motivos text[] := '{}';
+  qtd_vencidas integer := 0;
   valor_unit numeric;
   liquido_unit numeric;
   quantidade integer;
@@ -667,8 +669,14 @@ begin
     if quantidade is null or quantidade <= 0 or valor_unit is null or not (valor_unit between 0.01 and 9999999999.99)
       then raise exception 'Preço ou quantidade inválidos para %.', prod.nome; end if;
     liquido_unit := round(valor_unit * (1 - desconto / 100), 2);
-    bloqueio := bloqueio or liquido_unit < coalesce(nullif(prod.preco_minimo,0), round(prod.preco * 0.9,2))
-      or desconto > coalesce(prod.desc_max_pct, 10);
+    -- CN-1 (decisão 1B): cada trava diz o motivo, em vez de uma frase genérica
+    if liquido_unit < coalesce(nullif(prod.preco_minimo,0), round(prod.preco * 0.9,2)) then
+      motivos := motivos || format('%s abaixo do preço mínimo', prod.nome);
+    end if;
+    if desconto > coalesce(prod.desc_max_pct, 10)
+       and not (format('desconto de %s%% acima do permitido (%s%%)', desconto, coalesce(prod.desc_max_pct, 10)) = any(motivos)) then
+      motivos := motivos || format('desconto de %s%% acima do permitido (%s%%)', desconto, coalesce(prod.desc_max_pct, 10));
+    end if;
     base := base + valor_unit * quantidade;
     itens_validados := itens_validados || jsonb_build_array(jsonb_build_object(
       'id',prod.id,'codigo',prod.codigo,'nome',prod.nome,'qtd',quantidade,'preco',valor_unit,'min',prod.preco_minimo));
@@ -680,16 +688,33 @@ begin
   if forma = 'A prazo' then
     if cli_id is null then raise exception 'Escolha um cliente para a venda a prazo.'; end if;
     if prazo is null or prazo not between 1 and 365 then raise exception 'Escolha um prazo válido.'; end if;
-    bloqueio := bloqueio or cli.bloqueado or cli.valor_vencido > 0 or cli.valor_usado + total > cli.limite_credito;
+    if cli.bloqueado then
+      motivos := motivos || 'cliente bloqueado no cadastro'::text;
+    end if;
+    if cli.valor_vencido > 0 then
+      select count(*) into qtd_vencidas from public.vendas v
+        where v.cliente_id = 'cn-variedades' and v.cliente_ref_id = cli_id and v.status = 'Vencido';
+      motivos := motivos || format('cliente com R$ %s vencido em %s nota(s)',
+        translate(to_char(cli.valor_vencido, 'FM999,999,990.00'), ',.', '.,'), greatest(qtd_vencidas, 1));
+    end if;
+    if cli.valor_usado + total > cli.limite_credito then
+      motivos := motivos || format('limite de crédito estourado (disponível R$ %s, venda R$ %s)',
+        translate(to_char(greatest(0, cli.limite_credito - cli.valor_usado), 'FM999,999,990.00'), ',.', '.,'),
+        translate(to_char(total, 'FM999,999,990.00'), ',.', '.,'));
+    end if;
     situacao := 'Em aberto';
     vencimento := hoje_loja + prazo;
   else
     situacao := 'Pago';
   end if;
 
+  bloqueio := coalesce(array_length(motivos, 1), 0) > 0;
   if bloqueio then
-    if ator.papel not in ('gerente','dono') or nullif(btrim(autorizacao),'') is null then
-      raise exception 'Pedido abaixo do mínimo, fora do limite de desconto ou sem crédito. Precisa de aprovação.';
+    if ator.papel not in ('gerente','dono') then
+      raise exception 'Venda precisa de liberação: %. Chame o gerente para liberar.', array_to_string(motivos, '; ');
+    end if;
+    if nullif(btrim(autorizacao),'') is null then
+      raise exception 'Venda precisa de aprovação: %. Toque em "Aprovar esta venda" e finalize de novo.', array_to_string(motivos, '; ');
     end if;
     aprovador := coalesce(nullif(ator.email,''), ator.nome);
   end if;
@@ -755,7 +780,8 @@ begin
   if aprovador is not null then
     insert into public.auditoria (cliente_id,usuario_email,acao,tabela,registro_id,detalhes)
       values ('cn-variedades',aprovador,'liberacao_venda','vendas',venda_id::text,
-        jsonb_build_object('numero_pedido',numero,'desconto_pct',desconto,'total',total));
+        jsonb_build_object('numero_pedido',numero,'desconto_pct',desconto,'total',total,
+          'motivos',to_jsonb(motivos),'aprovado_por',aprovador,'papel_aprovador',ator.papel));
   end if;
 
   return jsonb_build_object(
@@ -886,6 +912,7 @@ DECLARE
   v_chq_bloqueados integer := 0;
   v_chq_cancelados integer := 0;
   v_responsavel text;
+  v_cli_ref uuid;
 BEGIN
   SELECT * INTO v_ator
   FROM public.usuarios_painel
@@ -902,6 +929,22 @@ BEGIN
     RAISE EXCEPTION 'Informe o motivo do cancelamento.';
   END IF;
 
+  -- Ordem das travas igual à da baixa: CLIENTE primeiro, depois a NOTA.
+  -- (Antes era nota -> cliente; com uma baixa simultânea dava "deadlock detected".)
+  SELECT cliente_ref_id INTO v_cli_ref
+  FROM public.vendas
+  WHERE id = p_venda_id AND cliente_id = 'cn-variedades';
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Venda não encontrada.';
+  END IF;
+
+  IF v_cli_ref IS NOT NULL THEN
+    PERFORM 1 FROM public.clientes
+    WHERE id = v_cli_ref AND cliente_id = 'cn-variedades'
+    FOR UPDATE;
+  END IF;
+
   SELECT * INTO v_venda
   FROM public.vendas
   WHERE id = p_venda_id AND cliente_id = 'cn-variedades'
@@ -909,6 +952,10 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Venda não encontrada.';
+  END IF;
+
+  IF v_venda.cliente_ref_id IS DISTINCT FROM v_cli_ref THEN
+    RAISE EXCEPTION 'A venda mudou enquanto você cancelava. Atualize a tela e tente de novo.';
   END IF;
 
   IF v_venda.status = 'Cancelado' THEN
@@ -943,6 +990,7 @@ BEGIN
   IF COALESCE(v_venda.origem, 'pdv') <> 'saldo_anterior' THEN
     FOR v_item IN
       SELECT produto_id, qtd FROM public.venda_itens WHERE venda_id = p_venda_id AND produto_id IS NOT NULL
+      ORDER BY produto_codigo, produto_id  -- mesma ordem do fechamento (por código)
     LOOP
       UPDATE public.produtos
         SET estoque = estoque + v_item.qtd, atualizado_em = now()

@@ -2250,13 +2250,31 @@
     const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
     const descBlocked = S.pdvCart.length > 0 && descPct > maxDesc;
     const precoBloqueado = S.pdvCart.some((it) => Math.round(it.preco * (100 - descPct)) < Math.round(it.preco_minimo * 100));
-    const creditBlocked =
-      S.pdvForma === 'A prazo' &&
-      cli &&
-      (cli.bloqueado ||
-        Number(cli.valor_vencido) > 0 ||
-        Number(cli.valor_usado) + total > Number(cli.limite_credito));
-    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+    // CN-1 (decisão 1B): cada motivo separado, para o aviso dizer exatamente o que trava
+    const aPrazo = S.pdvForma === 'A prazo' && !!cli;
+    const venc = aPrazo ? vencidoCliente(cli) : { valor: 0, qtd: 0 };
+    const cliBloqueado = aPrazo && !!cli.bloqueado;
+    const vencidoBlocked = aPrazo && venc.valor > 0;
+    const limiteBlocked = aPrazo && Number(cli.valor_usado) + total > Number(cli.limite_credito);
+    const creditBlocked = cliBloqueado || vencidoBlocked || limiteBlocked;
+    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked,
+      cliBloqueado, vencidoBlocked, limiteBlocked, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+  }
+
+  // Valor vencido real do cliente: o cadastro pode estar desatualizado (nota "Em aberto" que já venceu),
+  // então soma o restante das notas abertas com vencimento passado; usa o maior entre isso e o cadastro.
+  function vencidoCliente(cli) {
+    if (!cli) return { valor: 0, qtd: 0 };
+    const hoje = addDaysIso(0);
+    const notas = notasAbertasCliente(cli.id).filter((v) =>
+      v.status === 'Vencido' || (v.data_vencimento && String(v.data_vencimento).slice(0, 10) < hoje));
+    const somaNotas = centavos(notas.reduce((s, v) => s + vendaRestante(v), 0));
+    const cadastro = centavos(cli.valor_vencido);
+    return { valor: Math.max(somaNotas, cadastro), qtd: notas.length };
+  }
+
+  function textoVencido(venc) {
+    return `Cliente com ${fmtMoney(venc.valor)} vencido${venc.qtd > 0 ? ` em ${venc.qtd} nota(s)` : ''}`;
   }
 
   // ---------- PDV Actions ----------
@@ -2702,7 +2720,9 @@
       return;
     }
     if (needsOverride && (!isGestao() || !S.pdvOverrideBy)) {
-      toast('Essa venda precisa de aprovação do gerente ou dono.');
+      const t0 = pdvTotals();
+      const motivo = t0.vencidoBlocked ? `${textoVencido(t0.venc)}. ` : '';
+      toast(isGestao() ? `${motivo}Toque em "Aprovar esta venda" antes de finalizar.` : `${motivo}Chame o gerente para liberar.`);
       return;
     }
 
@@ -3839,18 +3859,23 @@
 
           ${
             t.needsOverride
-              ? `<div class="guard">
-                  <strong>Precisa da aprovação do gerente ou dono.</strong>
-                  ${t.precoBloqueado ? ' Um produto ficou abaixo do preço mínimo.' : ''}
-                  ${t.descBlocked ? ` Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).` : ''}
-                  ${t.creditBlocked ? ' Cliente sem limite, bloqueado ou com conta vencida.' : ''}
+              ? `<div class="guard" id="pdvGuardLiberacao">
+                  ${t.vencidoBlocked ? `<div class="guard-vencido"><strong>${esc(textoVencido(t.venc))}.</strong></div>` : ''}
+                  <strong>${isGestao() ? 'Precisa da sua aprovação para finalizar.' : 'Chame o gerente para liberar.'}</strong>
+                  <ul class="guard-motivos">
+                    ${t.vencidoBlocked ? `<li>${esc(textoVencido(t.venc))}</li>` : ''}
+                    ${t.cliBloqueado ? '<li>Cliente bloqueado no cadastro.</li>' : ''}
+                    ${t.limiteBlocked ? `<li>Limite de crédito estourado: disponível ${fmtMoney(Math.max(0, Number(t.cli.limite_credito) - Number(t.cli.valor_usado)))}, venda ${fmtMoney(t.total)}.</li>` : ''}
+                    ${t.precoBloqueado ? '<li>Um produto ficou abaixo do preço mínimo.</li>' : ''}
+                    ${t.descBlocked ? `<li>Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).</li>` : ''}
+                  </ul>
                   <div style="margin-top:6px">
                     ${
                       S.pdvOverrideBy
                         ? `<span class="bdg b-g">Liberado por ${esc(S.pdvOverrideBy)}</span>`
                         : isGestao()
-                          ? '<button type="button" class="btn bs bsm" id="btnLiberarDono">Aprovar esta venda</button>'
-                          : '<span class="csub">Guarde o rascunho para revisão em Rascunhos de venda.</span>'
+                          ? '<button type="button" class="btn bs bsm" id="btnLiberarDono">Aprovar esta venda</button> <span class="csub">Fica registrado quem aprovou.</span>'
+                          : '<span class="csub">Ou guarde o rascunho para o gerente aprovar em Rascunhos de venda.</span>'
                     }
                   </div>
                 </div>`

@@ -544,6 +544,9 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
 .prazo-box { background: #FBF7F5; border: 1px solid var(--bd); border-radius: 14px; padding: 12px; }
 .prazo-pills { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
 .guard { padding: 10px 12px; border-radius: 12px; font-size: 12.5px; background: var(--rbg); color: #881337; }
+.guard-vencido { font-size: 14px; margin-bottom: 4px; }
+.guard-motivos { margin: 6px 0 0; padding-left: 18px; }
+.guard-motivos li { margin: 2px 0; }
 
 /* ---------- Clients ---------- */
 .crow {
