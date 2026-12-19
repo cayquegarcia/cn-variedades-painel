@@ -376,6 +376,19 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
 .b-b { background: var(--blbg); color: var(--bl); }
 .b-o { background: var(--gold-bg); color: #8A6510; }
 .b-n { background: var(--fill); color: var(--txt2); }
+.b-parcial { background: var(--blbg); color: var(--bl); margin-left: 4px; }
+
+/* ---------- Contas a prazo (CN-1) ---------- */
+.nota-valores { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--mut); }
+.nota-valores b { color: var(--txt2); font-weight: 600; }
+.nota-valores .nota-pago { color: var(--g); }
+.nota-valores strong { color: var(--txt); font-size: 14px; }
+.receber-qtd { font-weight: 500; color: var(--mut); }
+.pag-aviso {
+  padding: 9px 11px; border-radius: 10px; font-size: 13px; line-height: 1.45;
+  background: var(--abg); color: var(--a); border: 1px solid rgba(180, 83, 9, .25);
+}
+.cli-credito summary strong { color: var(--g); margin-left: 3px; }
 .bank-pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px;
   font-size: 11.5px; font-weight: 600; background: var(--blbg); color: #1E40AF;
@@ -531,6 +544,9 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
 .prazo-box { background: #FBF7F5; border: 1px solid var(--bd); border-radius: 14px; padding: 12px; }
 .prazo-pills { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
 .guard { padding: 10px 12px; border-radius: 12px; font-size: 12.5px; background: var(--rbg); color: #881337; }
+.guard-vencido { font-size: 14px; margin-bottom: 4px; }
+.guard-motivos { margin: 6px 0 0; padding-left: 18px; }
+.guard-motivos li { margin: 2px 0; }
 
 /* ---------- Clients ---------- */
 .crow {

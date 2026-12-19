@@ -39,6 +39,8 @@
     vendas: [],
     vendasReceber: [],
     resumoReceber: {},
+    creditosClientes: [],
+    creditoMovimentos: [],
     vendaItensByVenda: {},
     pagamentos: [],
     contasPagar: [],
@@ -99,7 +101,7 @@
 
     // Financeiro state
     finSubTab: 'caixa', // caixa | receber | pagar | cheques | pix_dia | vendas | integracoes
-    finPrazo: '30',
+    finPrazo: 'total',
     receberBusca: '',
     finPagarFiltro: 'abertas', // abertas | vencidas | pagas | todas
     finPagarBusca: '',
@@ -398,6 +400,8 @@
         chqRes,
         pixDiaRes,
         ultCompraRes,
+        creditosRes,
+        creditoMovRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -423,6 +427,8 @@
         isGestao() ? sb.from('cheques').select('*').eq('cliente_id', TENANT_ID).order('data_cheque').limit(1000) : {},
         isDono() ? sb.from('pix_do_dia').select('*').eq('cliente_id', TENANT_ID).eq('data_ref', addDaysIso(0)).order('prioridade').order('criado_em') : {},
         isGestao() ? sb.rpc('ultima_compra_clientes_cn') : {},
+        isGestao() ? sb.from('creditos_clientes').select('*').eq('cliente_id', TENANT_ID).gt('saldo', 0).limit(1000) : {},
+        isGestao() ? sb.from('credito_cliente_movimentos').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(500) : {},
       ]);
 
       if (venRes.error) throw venRes.error;
@@ -444,6 +450,9 @@
       S.vendasDiaPorVendedor = metaRes.data || {};
       S.vendasReceber = receberRes.data || [];
       S.resumoReceber = resumoReceberRes.data || {};
+      // Tabelas novas da CN-1: se a migração ainda não existir no banco, segue sem crédito
+      S.creditosClientes = creditosRes?.error ? [] : creditosRes?.data || [];
+      S.creditoMovimentos = creditoMovRes?.error ? [] : creditoMovRes?.data || [];
       const ultMap = {};
       for (const row of ultCompraRes?.data || []) {
         if (row.cliente_ref_id) ultMap[row.cliente_ref_id] = row;
@@ -933,8 +942,18 @@
   // ---------- Payment / Baixa Modal (with Bank Selection) ----------
   function openPaymentModal({ clienteId, venda = null }) {
     const cli = S.clientes.find((c) => c.id === clienteId);
-    const defaultVal = venda ? Number(venda.total) : Number(cli?.valor_usado || 0);
     const defaultRef = venda ? `Pagamento ${venda.numero_pedido}` : 'Pagamento de conta em aberto';
+    const FIFO = '__fifo__';
+
+    // Empresa do pagamento: a da nota; no avulso, a do filtro do topo ou a única com notas abertas
+    const abertasTodas = clienteId ? notasAbertasCliente(clienteId) : [];
+    const empresasComNota = [...new Set(abertasTodas.map((v) => v.empresa_id || ''))];
+    let empresaSel = venda
+      ? venda.empresa_id || ''
+      : S.empresaFilter !== 'ALL' && S.empresas.some((e) => e.id === S.empresaFilter)
+        ? S.empresaFilter
+        : empresasComNota.length >= 1 ? empresasComNota[0] : getEmpresaAtiva().id || '';
+    const opcoesEmpresa = [...new Set([...empresasComNota, ...S.empresas.map((e) => e.id)])];
 
     openModal(`
       <div class="chead">
@@ -948,8 +967,21 @@
       <form id="frmPag" style="display:flex;flex-direction:column;gap:11px">
         <div class="fgrid2">
           <div class="field">
+            <label for="pgEmpresa">Empresa</label>
+            <select class="inp" id="pgEmpresa" ${venda ? 'disabled' : ''}>
+              ${opcoesEmpresa.map((id) => `<option value="${esc(id)}" ${id === empresaSel ? 'selected' : ''}>${esc(nomeEmpresa(id || null))}${empresasComNota.includes(id) ? '' : ' (sem notas abertas)'}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="pgDestino">Abater de</label>
+            <select class="inp" id="pgDestino"></select>
+          </div>
+        </div>
+
+        <div class="fgrid2">
+          <div class="field">
             <label>Valor recebido (R$) *</label>
-            <input class="inp" id="pgValor" type="number" step="0.01" min="0.01" required value="${defaultVal.toFixed(2)}" />
+            <input class="inp" id="pgValor" type="number" step="0.01" min="0.01" required value="0.00" />
           </div>
           <div class="field">
             <label>Forma de pagamento</label>
@@ -974,6 +1006,8 @@
         <div class="csub" id="pgChequeHint" style="display:none;padding:9px 11px;border-radius:10px;background:#FFF8F0;border:1px solid #F0D9B5">
           Ao confirmar, você vai informar os dados do cheque (digitando ou tirando foto de até 4 cheques) e ele entrará automaticamente em <strong>Cheques em caixa</strong>.
         </div>
+
+        <div class="pag-aviso" id="pgAviso" role="status" aria-live="polite" style="display:none"></div>
 
         <div class="field">
           <label>Referência / Observação</label>
@@ -1000,11 +1034,79 @@
     forma.addEventListener('change', atualizarCampoBanco);
     atualizarCampoBanco();
 
+    const selEmpresa = $('#pgEmpresa');
+    const selDestino = $('#pgDestino');
+    const inpValor = $('#pgValor');
+    const aviso = $('#pgAviso');
+    // Uma chave por tentativa: repetir o clique (ou a rede reenviar) não duplica a baixa.
+    // Muda só quando o usuário altera o que vai ser lançado.
+    let chave = novaChaveIdempotencia();
+    const novaTentativa = () => { chave = novaChaveIdempotencia(); };
+
+    const notasEmpresa = () => (clienteId ? notasAbertasCliente(clienteId, empresaSel || null) : venda ? [venda] : []);
+    const dividaEmpresa = () => centavos(notasEmpresa().reduce((s, v) => s + vendaRestante(v), 0));
+    const notaEscolhida = () => (selDestino.value === FIFO ? null : notasEmpresa().find((v) => v.id === selDestino.value) || (venda && venda.id === selDestino.value ? venda : null));
+
+    function montarDestinos(preferida) {
+      const notas = notasEmpresa();
+      const opcoes = notas.map((v) => `<option value="${esc(v.id)}">${esc(v.numero_pedido)} · vence ${fmtDateBr(v.data_vencimento)} · restante ${fmtMoney(vendaRestante(v))}${vendaParcial(v) ? ' (parcial)' : ''}</option>`);
+      if (clienteId) opcoes.push(`<option value="${FIFO}">Abater automaticamente das mais antigas (FIFO)</option>`);
+      selDestino.innerHTML = opcoes.join('') || `<option value="${FIFO}">Sem notas abertas nesta empresa</option>`;
+      selDestino.value = preferida && notas.some((v) => v.id === preferida) ? preferida : clienteId ? FIFO : notas[0]?.id || FIFO;
+    }
+
+    function valorSugerido() {
+      const nota = notaEscolhida();
+      return nota ? vendaRestante(nota) : dividaEmpresa();
+    }
+
+    function atualizarAviso() {
+      const val = centavos(parseFloat(inpValor.value) || 0);
+      const nota = notaEscolhida();
+      const divida = dividaEmpresa();
+      const partes = [];
+      if (nota && val > vendaRestante(nota)) {
+        partes.push(`O valor passa ${fmtMoney(val - vendaRestante(nota))} do restante da nota ${esc(nota.numero_pedido)} (${fmtMoney(vendaRestante(nota))}). A sobra abate as próximas notas mais antigas de ${esc(nomeEmpresa(empresaSel || null))}.`);
+      }
+      if (val > divida) {
+        partes.push(`O valor passa ${fmtMoney(val - divida)} de toda a dívida aberta em ${esc(nomeEmpresa(empresaSel || null))} (${fmtMoney(divida)}). Essa sobra vira <strong>crédito do cliente</strong> nesta empresa (fica só registrado).`);
+      }
+      aviso.innerHTML = partes.join('<br>');
+      aviso.style.display = partes.length ? '' : 'none';
+    }
+
+    montarDestinos(venda?.id);
+    inpValor.value = valorSugerido().toFixed(2);
+    atualizarAviso();
+
+    selEmpresa.addEventListener('change', () => {
+      empresaSel = selEmpresa.value;
+      montarDestinos(null);
+      inpValor.value = valorSugerido().toFixed(2);
+      novaTentativa();
+      atualizarAviso();
+    });
+    selDestino.addEventListener('change', () => {
+      inpValor.value = valorSugerido().toFixed(2);
+      novaTentativa();
+      atualizarAviso();
+    });
+    inpValor.addEventListener('input', () => { novaTentativa(); atualizarAviso(); });
+    forma.addEventListener('change', novaTentativa);
+
     $('#frmPag').addEventListener('submit', async (e) => {
       e.preventDefault();
       const val = parseFloat($('#pgValor').value) || 0;
       const ref = $('#pgRef').value.trim();
+      const nota = notaEscolhida();
+      const vendaId = nota ? nota.id : null;
+      const empresaId = nota ? nota.empresa_id || null : empresaSel || null;
+      if (!vendaId && !clienteId) {
+        toast('Escolha uma nota para dar baixa.');
+        return;
+      }
       if (forma.value === 'Cheque') {
+        const chaveCheque = chave;
         openChequeCaptureModal({
           mode: 'manual',
           clienteId: clienteId || null,
@@ -1014,13 +1116,14 @@
             const totalCheques = listaCheques.reduce((s, c) => s + Number(c.valor || 0), 0);
             const { error: errPag } = await sb.rpc('registrar_pagamento_cliente_v2_cn', {
               p_cliente_ref_id: clienteId || null,
-              p_venda_id: venda ? venda.id : null,
+              p_venda_id: vendaId,
               p_referencia: ref || 'Cheque(s) recebido(s)',
               p_valor: totalCheques > 0 ? totalCheques : val,
               p_forma: 'Cheque',
               p_banco_depositado: 'Cheques em Caixa',
               p_cheques: listaCheques,
-              p_empresa_id: venda?.empresa_id || getEmpresaAtiva().id || null,
+              p_empresa_id: empresaId,
+              p_idempotency_key: chaveCheque,
             });
             if (errPag) throw errPag;
             closeModal();
@@ -1036,13 +1139,14 @@
       try {
         const { error } = await sb.rpc('registrar_pagamento_cliente_v2_cn', {
           p_cliente_ref_id: clienteId || null,
-          p_venda_id: venda ? venda.id : null,
+          p_venda_id: vendaId,
           p_referencia: ref,
           p_valor: val,
           p_forma: forma.value,
           p_banco_depositado: forma.value === 'Dinheiro' ? DINHEIRO_EM_CAIXA : banco.value,
           p_cheques: null,
-          p_empresa_id: venda?.empresa_id || getEmpresaAtiva().id || null,
+          p_empresa_id: empresaId,
+          p_idempotency_key: chave,
         });
         if (error) throw error;
         closeModal();
@@ -2146,13 +2250,31 @@
     const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
     const descBlocked = S.pdvCart.length > 0 && descPct > maxDesc;
     const precoBloqueado = S.pdvCart.some((it) => Math.round(it.preco * (100 - descPct)) < Math.round(it.preco_minimo * 100));
-    const creditBlocked =
-      S.pdvForma === 'A prazo' &&
-      cli &&
-      (cli.bloqueado ||
-        Number(cli.valor_vencido) > 0 ||
-        Number(cli.valor_usado) + total > Number(cli.limite_credito));
-    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+    // CN-1 (decisão 1B): cada motivo separado, para o aviso dizer exatamente o que trava
+    const aPrazo = S.pdvForma === 'A prazo' && !!cli;
+    const venc = aPrazo ? vencidoCliente(cli) : { valor: 0, qtd: 0 };
+    const cliBloqueado = aPrazo && !!cli.bloqueado;
+    const vencidoBlocked = aPrazo && venc.valor > 0;
+    const limiteBlocked = aPrazo && Number(cli.valor_usado) + total > Number(cli.limite_credito);
+    const creditBlocked = cliBloqueado || vencidoBlocked || limiteBlocked;
+    return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked,
+      cliBloqueado, vencidoBlocked, limiteBlocked, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+  }
+
+  // Valor vencido real do cliente: o cadastro pode estar desatualizado (nota "Em aberto" que já venceu),
+  // então soma o restante das notas abertas com vencimento passado; usa o maior entre isso e o cadastro.
+  function vencidoCliente(cli) {
+    if (!cli) return { valor: 0, qtd: 0 };
+    const hoje = addDaysIso(0);
+    const notas = notasAbertasCliente(cli.id).filter((v) =>
+      v.status === 'Vencido' || (v.data_vencimento && String(v.data_vencimento).slice(0, 10) < hoje));
+    const somaNotas = centavos(notas.reduce((s, v) => s + vendaRestante(v), 0));
+    const cadastro = centavos(cli.valor_vencido);
+    return { valor: Math.max(somaNotas, cadastro), qtd: notas.length };
+  }
+
+  function textoVencido(venc) {
+    return `Cliente com ${fmtMoney(venc.valor)} vencido${venc.qtd > 0 ? ` em ${venc.qtd} nota(s)` : ''}`;
   }
 
   // ---------- PDV Actions ----------
@@ -2598,7 +2720,9 @@
       return;
     }
     if (needsOverride && (!isGestao() || !S.pdvOverrideBy)) {
-      toast('Essa venda precisa de aprovação do gerente ou dono.');
+      const t0 = pdvTotals();
+      const motivo = t0.vencidoBlocked ? `${textoVencido(t0.venc)}. ` : '';
+      toast(isGestao() ? `${motivo}Toque em "Aprovar esta venda" antes de finalizar.` : `${motivo}Chame o gerente para liberar.`);
       return;
     }
 
@@ -2658,6 +2782,76 @@
 
   function valorFinanceiro(valor) {
     return S.mostrarValores ? fmtMoney(valor) : '<span class="valor-oculto" aria-label="Valor oculto">••••</span>';
+  }
+
+  // ---------- Contas a prazo (CN-1): pago / restante / parcial ----------
+  // Se a migração ainda não estiver aplicada, valor_pago não existe e tudo se comporta como antes (pago = 0).
+  function centavos(n) {
+    return Math.round(Number(n || 0) * 100) / 100;
+  }
+
+  function vendaPago(v) {
+    return Math.max(0, centavos(v?.valor_pago));
+  }
+
+  function vendaRestante(v) {
+    return Math.max(0, centavos(Number(v?.total || 0) - vendaPago(v)));
+  }
+
+  function vendaAberta(v) {
+    return v?.status === 'Em aberto' || v?.status === 'Vencido';
+  }
+
+  function vendaParcial(v) {
+    const pago = vendaPago(v);
+    return vendaAberta(v) && pago > 0 && pago < centavos(v?.total);
+  }
+
+  function seloParcial(v) {
+    return vendaParcial(v) ? ' <span class="bdg b-parcial">Parcial</span>' : '';
+  }
+
+  // Valor de uma nota em aberto: restante em destaque; se parcial, mostra Original / Pago / Restante
+  function valoresNotaHtml(v, fmt = fmtMoney) {
+    if (!vendaParcial(v)) return `<strong>${fmt(vendaRestante(v))}</strong>`;
+    return `<span class="nota-valores">
+        <span>Original <b>${fmt(v.total)}</b></span>
+        <span>Pago <b class="nota-pago">${fmt(vendaPago(v))}</b></span>
+        <span>Restante <strong>${fmt(vendaRestante(v))}</strong></span>
+      </span>`;
+  }
+
+  // Notas em aberto do cliente na ordem em que o banco abate (FIFO)
+  function notasAbertasCliente(clienteId, empresaId) {
+    const vistos = new Set();
+    const lista = [];
+    for (const v of [...(S.vendasReceber || []), ...(S.vendas || [])]) {
+      if (!v || vistos.has(v.id) || v.cliente_ref_id !== clienteId || !vendaAberta(v)) continue;
+      if (empresaId !== undefined && (v.empresa_id || null) !== (empresaId || null)) continue;
+      vistos.add(v.id);
+      lista.push(v);
+    }
+    return lista.sort((a, b) =>
+      (a.data_vencimento || '9999-12-31').localeCompare(b.data_vencimento || '9999-12-31')
+      || String(a.fechada_em || '').localeCompare(String(b.fechada_em || ''))
+      || String(a.id).localeCompare(String(b.id)));
+  }
+
+  function nomeEmpresa(id) {
+    const e = S.empresas.find((x) => x.id === id);
+    return e ? e.nome_fantasia || e.razao_social || 'Empresa' : 'Sem empresa';
+  }
+
+  // UUID para a chave de idempotência (evita baixa duplicada em clique duplo / rede lenta)
+  function novaChaveIdempotencia() {
+    if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+    const b = new Uint8Array(16);
+    if (window.crypto?.getRandomValues) window.crypto.getRandomValues(b);
+    else for (let i = 0; i < 16; i += 1) b[i] = Math.floor(Math.random() * 256);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
 
   function renderSalvarRascunho() {
@@ -3665,18 +3859,23 @@
 
           ${
             t.needsOverride
-              ? `<div class="guard">
-                  <strong>Precisa da aprovação do gerente ou dono.</strong>
-                  ${t.precoBloqueado ? ' Um produto ficou abaixo do preço mínimo.' : ''}
-                  ${t.descBlocked ? ` Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).` : ''}
-                  ${t.creditBlocked ? ' Cliente sem limite, bloqueado ou com conta vencida.' : ''}
+              ? `<div class="guard" id="pdvGuardLiberacao">
+                  ${t.vencidoBlocked ? `<div class="guard-vencido"><strong>${esc(textoVencido(t.venc))}.</strong></div>` : ''}
+                  <strong>${isGestao() ? 'Precisa da sua aprovação para finalizar.' : 'Chame o gerente para liberar.'}</strong>
+                  <ul class="guard-motivos">
+                    ${t.vencidoBlocked ? `<li>${esc(textoVencido(t.venc))}</li>` : ''}
+                    ${t.cliBloqueado ? '<li>Cliente bloqueado no cadastro.</li>' : ''}
+                    ${t.limiteBlocked ? `<li>Limite de crédito estourado: disponível ${fmtMoney(Math.max(0, Number(t.cli.limite_credito) - Number(t.cli.valor_usado)))}, venda ${fmtMoney(t.total)}.</li>` : ''}
+                    ${t.precoBloqueado ? '<li>Um produto ficou abaixo do preço mínimo.</li>' : ''}
+                    ${t.descBlocked ? `<li>Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).</li>` : ''}
+                  </ul>
                   <div style="margin-top:6px">
                     ${
                       S.pdvOverrideBy
                         ? `<span class="bdg b-g">Liberado por ${esc(S.pdvOverrideBy)}</span>`
                         : isGestao()
-                          ? '<button type="button" class="btn bs bsm" id="btnLiberarDono">Aprovar esta venda</button>'
-                          : '<span class="csub">Guarde o rascunho para revisão em Rascunhos de venda.</span>'
+                          ? '<button type="button" class="btn bs bsm" id="btnLiberarDono">Aprovar esta venda</button> <span class="csub">Fica registrado quem aprovou.</span>'
+                          : '<span class="csub">Ou guarde o rascunho para o gerente aprovar em Rascunhos de venda.</span>'
                     }
                   </div>
                 </div>`
@@ -3807,8 +4006,10 @@
     const hojeIso = addDaysIso(0);
 
     const vendasCli = S.vendas.filter((v) => v.cliente_ref_id === cli.id);
-    const abertasCli = vendasCli.filter((v) => v.status === 'Em aberto' || v.status === 'Vencido');
+    const abertasCli = notasAbertasCliente(cli.id);
     const pagsCli = S.pagamentos.filter((p) => p.cliente_ref_id === cli.id);
+    const creditosCli = (S.creditosClientes || []).filter((c) => c.cliente_ref_id === cli.id && Number(c.saldo) > 0);
+    const movCreditoCli = (S.creditoMovimentos || []).filter((m) => m.cliente_ref_id === cli.id);
 
     const phoneDigits = onlyDigits(cli.whatsapp || cli.telefone || '');
     const cobrancaTxt = `Olá ${cli.nome}, aqui é da CN Variedades! Passando para lembrar do saldo em aberto de ${fmtMoney(usado)}. Se precisar de segunda via ou chave Pix, é só avisar!`;
@@ -3833,8 +4034,8 @@
                     ${cancelada && v.motivo_cancelamento ? `<div class="csub" style="color:var(--red)">Cancelado: ${esc(v.motivo_cancelamento)}${v.cancelada_por ? ' (' + esc(v.cancelada_por) + ')' : ''}</div>` : ''}
                   </div>
                   <div class="fbar">
-                    <span class="bdg ${v.status === 'Pago' ? 'b-g' : cancelada || vencida ? 'b-r' : 'b-a'}">${vencida && !cancelada ? 'Vencido' : esc(v.status)}</span>
-                    <strong${cancelada ? ' style="text-decoration:line-through;color:var(--mut)"' : ''}>${fmtMoney(v.total)}</strong>
+                    <span class="bdg ${v.status === 'Pago' ? 'b-g' : cancelada || vencida ? 'b-r' : 'b-a'}">${vencida && !cancelada ? 'Vencido' : esc(v.status)}</span>${seloParcial(v)}
+                    ${vendaParcial(v) ? valoresNotaHtml(v) : `<strong${cancelada ? ' style="text-decoration:line-through;color:var(--mut)"' : ''}>${fmtMoney(v.total)}</strong>`}
                     ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4 / PDF / WPP</button>` : ''}
                     ${!cancelada && its.length ? `<button class="btn bg bsm" data-repeat-venda="${v.id}">Repetir</button>` : ''}
                     ${isGestao() && !cancelada ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
@@ -3869,11 +4070,11 @@
               return `
               <div class="lrow">
                 <div>
-                  <div style="font-weight:700">${esc(v.numero_pedido)} · Vence em ${fmtDateBr(v.data_vencimento)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
-                  <div class="csub">${v.origem === 'saldo_anterior' ? esc(v.observacoes || 'Saldo migrado do sistema antigo') : `Compra em ${fmtDateBr(v.fechada_em)} · Prazo ${v.prazo_dias} dias`}</div>
+                  <div style="font-weight:700">${esc(v.numero_pedido)} · Vence em ${fmtDateBr(v.data_vencimento)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${seloParcial(v)}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                  <div class="csub">${v.origem === 'saldo_anterior' ? esc(v.observacoes || 'Saldo migrado do sistema antigo') : `Compra em ${fmtDateBr(v.fechada_em)} · Prazo ${v.prazo_dias} dias`}${S.empresas.length > 1 ? ' · ' + esc(nomeEmpresa(v.empresa_id)) : ''}</div>
                 </div>
                 <div class="fbar">
-                  <strong>${fmtMoney(v.total)}</strong>
+                  ${valoresNotaHtml(v)}
                   <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa</button>
                   ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
@@ -3974,6 +4175,22 @@
             <span>Crédito disponível <strong>${fmtMoney(disp)}</strong></span>
           </div>
         </details>
+        ${isGestao() && (creditosCli.length || movCreditoCli.length) ? `
+        <details class="cli-valores cli-credito">
+          <summary>Crédito do cliente: ${creditosCli.length ? creditosCli.map((c) => `${esc(nomeEmpresa(c.empresa_id))} <strong>${fmtMoney(c.saldo)}</strong>`).join(' · ') : 'sem saldo'}</summary>
+          <div class="csub" style="margin:6px 0">Sobra de pagamentos acima da dívida, separada por empresa. Por enquanto fica só registrada (ainda não é usada no PDV).</div>
+          ${movCreditoCli.length ? movCreditoCli.map((m) => `
+            <div class="lrow">
+              <div>
+                <div style="font-weight:700">${m.tipo === 'credito_excedente' ? 'Sobra de pagamento' : esc(m.tipo)} · ${esc(nomeEmpresa(m.empresa_id))}</div>
+                <div class="csub">${fmtDateTimeBr(m.criado_em)}${m.usuario_email ? ' · ' + esc(m.usuario_email) : ''}${m.observacoes ? ' · ' + esc(m.observacoes) : ''}</div>
+              </div>
+              <div class="fbar">
+                <strong style="color:var(--g)">+ ${fmtMoney(m.valor)}</strong>
+                <span class="csub">saldo ${fmtMoney(m.saldo_antes)} → ${fmtMoney(m.saldo_depois)}</span>
+              </div>
+            </div>`).join('') : '<div class="empty">Sem movimentos de crédito.</div>'}
+        </details>` : ''}
       </div>
 
       <div class="card">
@@ -4889,7 +5106,9 @@
   }
 
   function renderFin() {
-    const abertas = S.vendasReceber;
+    // A receber respeita a empresa escolhida no topo ("Todas" = sem filtro) e soma pelo RESTANTE de cada nota
+    const empresaRec = S.empresaFilter !== 'ALL' && S.empresas.some((e) => e.id === S.empresaFilter) ? S.empresaFilter : null;
+    const abertas = (S.vendasReceber || []).filter((v) => !empresaRec || v.empresa_id === empresaRec);
     const hojeIso = addDaysIso(0);
     const isVencida = (v) => v.status === 'Vencido' || (v.data_vencimento && v.data_vencimento < hojeIso);
     const contasNoPrazo = (prazo) => {
@@ -4898,12 +5117,11 @@
       const limite = addDaysIso(prazo);
       return abertas.filter((v) => v.data_vencimento && v.data_vencimento <= limite);
     };
-    const somaPrazo = (prazo) => {
-      if (prazo === 'vencidos') return abertas.filter(isVencida).reduce((s, v) => s + Number(v.total || 0), 0);
-      return S.resumoReceber[prazo] ?? contasNoPrazo(prazo).reduce((s, v) => s + Number(v.total || 0), 0);
-    };
-    const totalReceber = somaPrazo('total');
-    const totalVencidoRec = somaPrazo('vencidos');
+    const somaPrazo = (prazo) => centavos(contasNoPrazo(prazo).reduce((s, v) => s + vendaRestante(v), 0));
+    // Card "Saúde financeira" continua consolidado (todas as empresas, como antes), agora pelo restante
+    const abertasTodas = S.vendasReceber || [];
+    const totalReceber = centavos(abertasTodas.reduce((s, v) => s + vendaRestante(v), 0));
+    const totalVencidoRec = centavos(abertasTodas.filter(isVencida).reduce((s, v) => s + vendaRestante(v), 0));
     const totalPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
     const contasPagarAbertas = S.contasPagar.filter((c) => c.status !== 'Paga');
     const contasPagarVencidas = contasPagarAbertas.filter((c) => c.vencimento && c.vencimento < hojeIso);
@@ -4943,11 +5161,11 @@
         <div class="receber-filtros" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr))" aria-label="Vencimento das contas a receber">
           ${['vencidos','30','60','90','total'].map((prazo) => `
             <button type="button" class="receber-filtro" data-fin-prazo="${prazo}" aria-pressed="${prazo === S.finPrazo}">
-              <span>${prazo === 'vencidos' ? 'Vencidos' : prazo === 'total' ? 'Total em aberto' : `Até ${prazo} dias`}</span>
+              <span>${prazo === 'vencidos' ? 'Vencidos' : prazo === 'total' ? 'Total em aberto' : `Até ${prazo} dias`} <small class="receber-qtd">(${contasNoPrazo(prazo).length})</small></span>
               <strong${prazo === 'vencidos' && somaPrazo('vencidos') > 0 ? ' style="color:var(--red)"' : ''}>${valorFinanceiro(somaPrazo(prazo))}</strong>
             </button>`).join('')}
         </div>
-        <div class="csub receber-nota">Os prazos são cumulativos e incluem os valores vencidos. Use "+ Lançar saldo anterior" para trazer débitos do sistema antigo sem mexer no estoque.</div>
+        <div class="csub receber-nota">${empresaRec ? `Mostrando só ${esc(nomeEmpresa(empresaRec))} (troque a empresa no topo para ver "Todas"). ` : ''}Os prazos são cumulativos e incluem os valores vencidos. Valores somam o que falta receber de cada nota. Use "+ Lançar saldo anterior" para trazer débitos do sistema antigo sem mexer no estoque.</div>
         ${filtradas.length
         ? filtradas
             .map((v) => {
@@ -4958,11 +5176,11 @@
               return `
               <div class="lrow">
                 <div>
-                  <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
-                  <div class="csub">${v.data_vencimento ? 'Vencimento: ' + fmtDateBr(v.data_vencimento) : 'Sem vencimento informado'}${v.observacoes ? ' · ' + esc(v.observacoes) : ''}</div>
+                  <div style="font-weight:700">${esc(v.numero_pedido)} · ${esc(v.cliente_nome)} ${vencida ? '<span class="bdg b-r">Vencido</span>' : '<span class="bdg b-a">Em aberto</span>'}${seloParcial(v)}${v.origem === 'saldo_anterior' ? ' <span class="bdg b-n">Saldo anterior</span>' : ''}</div>
+                  <div class="csub">${v.data_vencimento ? 'Vencimento: ' + fmtDateBr(v.data_vencimento) : 'Sem vencimento informado'}${!empresaRec && S.empresas.length > 1 ? ' · ' + esc(nomeEmpresa(v.empresa_id)) : ''}${v.observacoes ? ' · ' + esc(v.observacoes) : ''}</div>
                 </div>
                 <div class="fbar">
-                  <strong>${valorFinanceiro(v.total)}</strong>
+                  ${valoresNotaHtml(v, valorFinanceiro)}
                   ${wppCli ? `<a class="btn bs bsm" href="https://wa.me/55${esc(wppCli)}?text=${encodeURIComponent(msgCob)}" target="_blank" rel="noopener" title="Enviar lembrete no WhatsApp">Cobrar WPP</a>` : ''}
                   <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
                   ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>` : ''}
@@ -5094,7 +5312,7 @@
               <button type="button" class="kcard kcard-click" data-fin-sub="receber">
                 <div class="klbl">A receber (A prazo)</div>
                 <div class="kval" style="color:var(--a)">${valorFinanceiro(totalReceber)}</div>
-                <div class="kmeta">${abertas.length} notas${totalVencidoRec > 0 ? ` · <span class="bdg b-r">Vencido: ${valorFinanceiro(totalVencidoRec)}</span>` : ''}</div>
+                <div class="kmeta">${abertasTodas.length} notas${totalVencidoRec > 0 ? ` · <span class="bdg b-r">Vencido: ${valorFinanceiro(totalVencidoRec)}</span>` : ''}</div>
               </button>
               <button type="button" class="kcard kcard-click" data-fin-sub="pagar">
                 <div class="klbl">Contas a pagar</div>
