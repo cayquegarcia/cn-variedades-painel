@@ -226,38 +226,72 @@
     toast._t = setTimeout(() => el.classList.remove('show'), 3400);
   }
 
+  let modalCleanup = null;
+
   function openModal(html) {
+    if (typeof modalCleanup === 'function') {
+      modalCleanup();
+      modalCleanup = null;
+    }
     const bg = $('#modalBg');
     const box = $('#modalBox');
-    box.classList.remove('mbox-sheet');
+    bg.classList.remove('mbg-qty');
+    bg.style.removeProperty('--vv-h');
+    bg.style.removeProperty('--vv-top');
+    box.classList.remove('mbox-sheet', 'mbox-qty');
     box.innerHTML = html;
     bg.classList.add('open');
     bg.setAttribute('aria-hidden', 'false');
   }
 
   function closeModal() {
+    if (typeof modalCleanup === 'function') {
+      modalCleanup();
+      modalCleanup = null;
+    }
     const bg = $('#modalBg');
-    bg.classList.remove('open');
+    const box = $('#modalBox');
+    bg.classList.remove('open', 'mbg-qty');
+    bg.style.removeProperty('--vv-h');
+    bg.style.removeProperty('--vv-top');
+    box.classList.remove('mbox-qty');
     bg.setAttribute('aria-hidden', 'true');
   }
 
   $('#modalBg').addEventListener('click', (e) => {
     if (e.target.id === 'modalBg') {
+      focusPdvSearchNow();
       closeModal();
-      focusPdvSearchSoon();
     }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     const bg = $('#modalBg');
     if (!bg.classList.contains('open')) return;
+    focusPdvSearchNow();
     closeModal();
-    focusPdvSearchSoon();
   });
+
+  function normalizarPrazoCustom(valor) {
+    const n = parseInt(valor, 10);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+
+  function normalizarDescPct(valor) {
+    const txt = String(valor ?? '').trim().replace(',', '.');
+    if (!/^(\d+(\.\d*)?|\.\d+)?$/.test(txt)) return 0;
+    const n = Number(txt);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+
+  function aplicarMinimosPagamentoPdv() {
+    S.pdvPrazoCustom = normalizarPrazoCustom(S.pdvPrazoCustom);
+    S.pdvDescPct = normalizarDescPct(S.pdvDescPct);
+  }
 
   function getPrazoDiasAtual() {
     if (S.pdvForma !== 'A prazo') return 0;
-    if (S.pdvPrazoMode === 'custom') return Math.max(1, parseInt(S.pdvPrazoCustom, 10) || 1);
+    if (S.pdvPrazoMode === 'custom') return normalizarPrazoCustom(S.pdvPrazoCustom);
     return parseInt(S.pdvPrazoMode, 10) || 30;
   }
 
@@ -340,6 +374,7 @@
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
     more: '<svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>',
     chev: '<svg viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></svg>',
+    back: '<svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>',
     store: '<svg viewBox="0 0 24 24"><path d="M4 10v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9"/><path d="M3 6.5 4.5 4h15L21 6.5V8a2.5 2.5 0 0 1-4.5 1.5 2.5 2.5 0 0 1-4.5 0 2.5 2.5 0 0 1-4.5 0A2.5 2.5 0 0 1 3 8V6.5Z"/><path d="M10 20v-5h4v5"/></svg>',
   };
 
@@ -2244,7 +2279,7 @@
   function pdvTotals() {
     const cli = S.clientes.find((c) => c.id === S.pdvClientId);
     const subtotal = S.pdvCart.reduce((s, it) => s + it.preco * it.qtd, 0);
-    const descPct = Math.max(0, Number(S.pdvDescPct) || 0);
+    const descPct = normalizarDescPct(S.pdvDescPct);
     const descVal = subtotal * (descPct / 100);
     const total = Math.max(0, subtotal - descVal);
     const maxDesc = S.pdvCart.length ? Math.min(...S.pdvCart.map((it) => it.desc_max_pct)) : 10;
@@ -2346,6 +2381,7 @@
 
   async function salvarRascunhoPdv() {
     if (!S.pdvCart.length || S.pdvSalvando || S.pdvBusy) return false;
+    aplicarMinimosPagamentoPdv();
     const usuarioId = S.session?.user?.id;
     const atual = S.pdvRascunho;
     const pedido = {
@@ -2519,15 +2555,15 @@
     const estoque = Number(prod.estoque || 0);
 
     openModal(`
-      <div class="chead">
+      <div class="chead aq-head">
         <div>
           <div class="ctitle">${editMode ? 'Alterar quantidade no pedido' : 'Quantas peças?'}</div>
-          <div class="csub">Digite o número e aperte Enter. A busca já volta pronta para o próximo produto.</div>
+          <div class="csub">Digite a quantidade e toque em <strong>↵ ${editMode ? 'Salvar' : 'Adicionar'}</strong> (ou aperte Enter). A busca volta pronta para o próximo produto.</div>
         </div>
         <button class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
 
-      <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:#FAF7F6;border:1px solid var(--bd);border-radius:12px;margin-bottom:13px">
+      <div class="aq-prod">
         <img src="${esc(prod.foto_url)}" alt="" class="thumblg" />
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -2550,21 +2586,29 @@
           <span class="csub">Mínimo ${fmtMoney(existing.preco_minimo)}. Abaixo disso, precisa de aprovação.</span>
         </div>` : ''}
         <div>
-          <div class="klbl" style="margin-bottom:6px">Quantidade desejada</div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <button type="button" class="btn bs" id="aqMinus" style="width:44px;height:44px;font-size:18px;font-weight:800">−</button>
+          <div class="aq-qty-top">
+            <div class="klbl" style="margin:0">Quantidade desejada</div>
+            <div id="aqSubInline" class="aq-sub-inline">${fmtMoney(preco * (Number(initialQty) || 1))}</div>
+          </div>
+          <div class="aq-input-row">
+            <button type="button" class="btn bs aq-step" id="aqMinus" aria-label="Diminuir quantidade">−</button>
             <input
-              class="inp"
+              class="inp aq-input"
               id="aqInput"
               type="number"
               inputmode="numeric"
+              enterkeyhint="done"
               min="1"
               step="1"
               required
+              placeholder="Qtd"
               value="${initialQty}"
-              style="text-align:center;font-family:var(--disp);font-size:22px;font-weight:800;height:44px"
             />
-            <button type="button" class="btn bs" id="aqPlus" style="width:44px;height:44px;font-size:18px;font-weight:800">+</button>
+            <button type="button" class="btn bs aq-step" id="aqPlus" aria-label="Aumentar quantidade">+</button>
+            <button type="submit" class="btn bp aq-enter-btn" id="aqQuickSubmit" aria-label="${editMode ? 'Salvar quantidade' : 'Adicionar ao pedido'}">
+              <span class="aq-enter-key" aria-hidden="true">↵</span>
+              <span>${editMode ? 'Salvar' : 'Adicionar'}</span>
+            </button>
           </div>
         </div>
 
@@ -2614,16 +2658,46 @@
       </form>
     `);
 
+    const bg = $('#modalBg');
+    const box = $('#modalBox');
+    bg.classList.add('mbg-qty');
+    box.classList.add('mbox-qty');
+    if (window.visualViewport) {
+      const syncVv = () => {
+        bg.style.setProperty('--vv-h', `${Math.round(window.visualViewport.height)}px`);
+        bg.style.setProperty('--vv-top', `${Math.max(0, Math.round(window.visualViewport.offsetTop))}px`);
+      };
+      syncVv();
+      window.visualViewport.addEventListener('resize', syncVv);
+      window.visualViewport.addEventListener('scroll', syncVv);
+      modalCleanup = () => {
+        window.visualViewport.removeEventListener('resize', syncVv);
+        window.visualViewport.removeEventListener('scroll', syncVv);
+      };
+    }
+
     const inp = $('#aqInput');
     const precoInp = $('#aqPreco');
     const subEl = $('#aqSubVal');
+    const subInlineEl = $('#aqSubInline');
     const warnEl = $('#aqWarn');
 
     function syncPreview() {
       const q = Math.max(1, parseInt(inp.value, 10) || 1);
-      subEl.textContent = fmtMoney((precoInp ? Number(precoInp.value) : preco) * q);
+      const subTxt = fmtMoney((precoInp ? Number(precoInp.value) : preco) * q);
+      subEl.textContent = subTxt;
+      if (subInlineEl) subInlineEl.textContent = subTxt;
       if (warnEl) warnEl.style.display = q > estoque ? 'block' : 'none';
     }
+
+    const keepFocusOnPress = (el) => {
+      el?.addEventListener('pointerdown', (ev) => ev.preventDefault());
+      el?.addEventListener('mousedown', (ev) => ev.preventDefault());
+    };
+    keepFocusOnPress($('#aqQuickSubmit'));
+    keepFocusOnPress($('#aqMinus'));
+    keepFocusOnPress($('#aqPlus'));
+    document.querySelectorAll('[data-aq-set], [data-aq-add]').forEach(keepFocusOnPress);
 
     inp.addEventListener('input', syncPreview);
     precoInp?.addEventListener('input', syncPreview);
@@ -2659,17 +2733,23 @@
 
     $('#frmAddQty')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const q = Math.max(1, parseInt(inp.value, 10) || 1);
+      const rawQty = parseInt(inp.value, 10);
+      if (!Number.isFinite(rawQty) || rawQty < 1) {
+        inp.focus();
+        inp.reportValidity?.();
+        return;
+      }
+      const q = Math.max(1, rawQty);
+      // Ordem importa no iPhone: a busca recebe o foco (dentro do mesmo toque) antes de o modal sumir.
       addToCart(codigo, q, { replace: editMode, preco: precoInp ? Number(precoInp.value) : null });
+      if (document.activeElement?.id !== 'pdvSearch') focusPdvSearchNow();
       closeModal();
       toast(editMode ? `Quantidade atualizada para ${q}x ${prod.nome}` : `+${q}x ${prod.nome} adicionados ao pedido!`);
     });
 
     syncPreview();
-    setTimeout(() => {
-      inp.focus();
-      inp.select();
-    }, 30);
+    inp.focus();
+    inp.select();
   }
 
   function changeCartQty(codigo, delta) {
@@ -2699,6 +2779,7 @@
 
   async function fecharVenda() {
     if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando || S.pdvPrecosCarregando) return;
+    aplicarMinimosPagamentoPdv();
     if (!S.pdvForma) {
       toast('Escolha a forma de pagamento antes de finalizar.');
       return;
@@ -3692,7 +3773,7 @@
                   <button type="button" class="pdv-x" data-qty-remove="${esc(it.codigo)}" title="Tirar item">×</button>
                 </div>`
                 ).join('')
-              : '<div class="empty" style="padding:20px 12px">Nenhum produto ainda.<br>Digite o código ou toque no catálogo ao lado.</div>'
+              : '<div class="empty" style="padding:20px 12px">Nenhum produto ainda.<br>Digite o código ou nome do produto na busca acima.</div>'
           }
         </div>
         <div class="pdv-total">
@@ -3716,6 +3797,13 @@
     const precisaCadastroPrazo = S.pdvForma === 'A prazo' && !t.cli;
 
     return `
+      <div class="pdv-pay-backbar">
+        <button type="button" class="btn bs pdv-pay-back" id="btnVoltarPedidoPay" aria-label="Voltar para Pedido">
+          ${ICONS.back}
+          <span>Voltar para Pedido</span>
+        </button>
+        <span class="csub">${S.pdvCart.length} ${S.pdvCart.length === 1 ? 'item' : 'itens'} · ${fmtMoney(t.total)}</span>
+      </div>
       <div class="pdv-pay-grid">
         <div style="display:flex;flex-direction:column;gap:14px">
           ${renderPdvClientBlock()}
@@ -3759,7 +3847,7 @@
                       S.pdvPrazoMode === 'custom'
                         ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
                             <span style="font-size:12px;font-weight:600">Dias</span>
-                            <input class="inp inp-sm" id="pdvPrazoCustomInp" type="number" min="1" max="365" value="${S.pdvPrazoCustom}" style="width:90px" />
+                            <input class="inp inp-sm" id="pdvPrazoCustomInp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${esc(String(S.pdvPrazoCustom))}" style="width:90px" />
                           </div>`
                         : ''
                     }
@@ -3820,7 +3908,7 @@
             <div class="fgrid2">
               <div class="field">
                 <label>Desconto (%)</label>
-                <input class="inp inp-sm" id="pdvDescInp" type="number" min="0" max="50" step="0.5" value="${S.pdvDescPct}" />
+                <input class="inp inp-sm" id="pdvDescInp" type="text" inputmode="decimal" autocomplete="off" value="${esc(String(S.pdvDescPct).replace('.', ','))}" />
               </div>
               <div class="field">
                 <label>Entrega</label>
@@ -3962,7 +4050,6 @@
           </div>
           <div class="pdv-hint">Enter abre a quantidade. Atalho rápido: <strong>12*código</strong> lança direto e já limpa para o próximo.</div>
           ${renderPdvLastHtml()}
-          ${renderPdvQuickShelf()}
         </div>
         ${renderPdvTicketHtml(t.total)}
       </div>`}
@@ -6644,6 +6731,9 @@
 
             <header class="ios-top">
               <div class="ios-title">
+                ${S.tab === 'pdv' && S.pdvStep === 'pagar'
+                  ? `<button type="button" class="icon-btn pdv-back-top" id="btnVoltarPedidoTop" aria-label="Voltar para Pedido" title="Voltar para Pedido">${ICONS.back}</button>`
+                  : ''}
                 <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
                 <h1>Venda rápida</h1>
               </div>
@@ -6737,6 +6827,9 @@
           <!-- Mobile iOS Header -->
           <header class="ios-top">
             <div class="ios-title">
+              ${S.tab === 'pdv' && S.pdvStep === 'pagar'
+                ? `<button type="button" class="icon-btn pdv-back-top" id="btnVoltarPedidoTop" aria-label="Voltar para Pedido" title="Voltar para Pedido">${ICONS.back}</button>`
+                : ''}
               <img src="${LOGO_URL}" alt="CN" class="ios-logo" />
               <h1>${cur.id === 'dash' ? 'Início' : cur.id === 'pdv' ? 'Vender' : cur.label}</h1>
             </div>
@@ -6985,10 +7078,14 @@
       toast('Pedido limpo para começar uma venda nova.');
       render({ id: 'pdvCliSearch', pos: 0 });
     });
-    $('#btnStepItens')?.addEventListener('click', () => {
+    const voltarParaPedido = () => {
       S.pdvStep = 'itens';
-      render({ id: 'pdvSearch', pos: 0 });
-    });
+      render();
+      window.scrollTo(0, 0);
+    };
+    $('#btnVoltarPedidoTop')?.addEventListener('click', voltarParaPedido);
+    $('#btnVoltarPedidoPay')?.addEventListener('click', voltarParaPedido);
+    $('#btnStepItens')?.addEventListener('click', voltarParaPedido);
     $('#btnStepPagar')?.addEventListener('click', () => {
       if (!S.pdvCart.length) return;
       S.pdvStep = 'pagar';
@@ -7174,10 +7271,7 @@
       S.pdvPick = 0;
       render();
     });
-    $('#btnVoltarItens')?.addEventListener('click', () => {
-      S.pdvStep = 'itens';
-      render({ id: 'pdvSearch', pos: 0 });
-    });
+    $('#btnVoltarItens')?.addEventListener('click', voltarParaPedido);
     document.querySelectorAll('[data-qty-edit]').forEach((b) => {
       b.addEventListener('click', () => openAddQtyModal(b.dataset.qtyEdit, { editMode: true }));
     });
@@ -7231,15 +7325,50 @@
         render();
       });
     });
-    $('#pdvPrazoCustomInp')?.addEventListener('input', (e) => {
-      S.pdvPrazoCustom = Math.max(1, parseInt(e.target.value, 10) || 1);
-      render({ id: 'pdvPrazoCustomInp', pos: e.target.selectionStart });
-    });
-    $('#pdvDescInp')?.addEventListener('input', (e) => {
-      S.pdvDescPct = Math.max(0, parseFloat(e.target.value) || 0);
-      S.pdvOverrideBy = '';
-      render({ id: 'pdvDescInp', pos: e.target.selectionStart });
-    });
+    // Durante a digitação o campo pode ficar vazio (o cálculo de vencimento/total já usa o mínimo);
+    // o mínimo (1 dia / 0%) só é gravado no campo ao sair dele, ao apertar Enter ou ao confirmar a venda.
+    // Campos type="text" com teclado numérico: só assim o cursor pode ser restaurado depois do render.
+    const bindCampoNumericoPdv = (id, limpar, aoDigitar, aoSair) => {
+      const campo = $(`#${id}`);
+      if (!campo) return;
+      campo.addEventListener('input', (e) => {
+        const bruto = e.target.value;
+        const limpo = limpar(bruto);
+        const pos = Math.max(0, (e.target.selectionStart ?? limpo.length) - (bruto.length - limpo.length));
+        aoDigitar(limpo);
+        render({ id, pos: Math.min(pos, limpo.length) });
+      });
+      campo.addEventListener('blur', (e) => {
+        const alvo = e.target;
+        // O render remove o campo focado e alguns navegadores disparam blur nessa hora; só a saída
+        // real do usuário (campo ainda na página depois do render) aplica o mínimo.
+        queueMicrotask(() => {
+          if (alvo.isConnected) alvo.value = aoSair();
+        });
+      });
+      campo.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.target.blur();
+        }
+      });
+    };
+    bindCampoNumericoPdv(
+      'pdvPrazoCustomInp',
+      (txt) => txt.replace(/\D/g, ''),
+      (valor) => { S.pdvPrazoCustom = valor; },
+      () => String((S.pdvPrazoCustom = normalizarPrazoCustom(S.pdvPrazoCustom))),
+    );
+    bindCampoNumericoPdv(
+      'pdvDescInp',
+      (txt) => {
+        const so = txt.replace(/[^\d.,]/g, '');
+        const i = so.search(/[.,]/);
+        return i < 0 ? so : so.slice(0, i + 1) + so.slice(i + 1).replace(/[.,]/g, '');
+      },
+      (valor) => { S.pdvDescPct = valor; S.pdvOverrideBy = ''; },
+      () => String((S.pdvDescPct = normalizarDescPct(S.pdvDescPct))).replace('.', ','),
+    );
     $('#pdvEntregaSel')?.addEventListener('change', (e) => {
       S.pdvEntrega = e.target.value;
     });
@@ -7988,9 +8117,11 @@
   }
 
   // Global modal close delegate
-  function focusPdvSearchSoon() {
+  // Foco síncrono: no iPhone o teclado só sobe se o foco acontecer dentro do próprio toque/tecla
+  // do usuário. Chamar antes de closeModal(), para o campo ativo não sumir antes da troca de foco.
+  function focusPdvSearchNow() {
     if (S.tab === 'pdv' && S.pdvStep !== 'pagar') {
-      setTimeout(() => $('#pdvSearch')?.focus(), 30);
+      $('#pdvSearch')?.focus();
     }
   }
 
@@ -8008,8 +8139,8 @@
       return;
     }
     if (e.target.closest('[data-close-modal]')) {
+      focusPdvSearchNow();
       closeModal();
-      focusPdvSearchSoon();
     }
   });
 
