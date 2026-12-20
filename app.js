@@ -19,6 +19,9 @@
   const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Cheque', 'Link Cartão'];
   const FORMAS_PAG_FARIAS = ['Cartão de Crédito', 'Pix', 'Cartão de Débito', 'Dinheiro', 'Cheque', 'A prazo'];
   const PRAZOS_PADRAO = [30, 45, 60];
+  // Decisão do dono (temporária): o limite de crédito NÃO trava a venda. Para voltar a travar, troque para true
+  // aqui e também em cn_privado.trava_limite_credito_ativa() no banco. Nota vencida continua travando.
+  const TRAVAR_LIMITE_CREDITO = false;
   const BANCOS_CHEQUE = ['Banco do Brasil', 'Sicredi', 'Itaú', 'Sicoob', 'Bradesco', 'Caixa', 'Santander', 'Outro'];
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -28,6 +31,9 @@
     perfil: null,
     loading: true,
     authMsg: null,
+    conviteCodigo: new URLSearchParams(location.search).get('convite') || '', // link de cadastro da equipe
+    authModo: 'convite', // convite | login (só vale quando o link tem convite)
+    conviteEquipe: { dados: null, carregado: false, erro: false },
 
     tab: 'dash', // dash | pdv | clientes | produtos | fin | fornecedores | rotas | wpp | equipe
     empresaFilter: 'ALL',
@@ -339,7 +345,8 @@
       };
     }
     if (lim === 0) {
-      return { cls: 'sem-a', bdg: 'b-n', label: 'Sem limite a prazo', desc: 'Somente à vista ou defina um limite' };
+      return { cls: 'sem-a', bdg: 'b-n', label: 'Sem limite a prazo',
+        desc: TRAVAR_LIMITE_CREDITO ? 'Somente à vista ou defina um limite' : 'Limite não definido (não trava a venda)' };
     }
     return {
       cls: 'sem-g',
@@ -385,15 +392,16 @@
 
 
   // ---------- Auth & Data Loading ----------
-  async function fetchAllClientes() {
+  // desde: traz só clientes com atualizado_em >= desde (recarga leve). Sem desde, traz todos.
+  async function fetchAllClientes(desde = null) {
     const todos = [];
     const pageSize = 1000;
     for (let from = 0; from < 10000; from += pageSize) {
-      const { data, error } = await sb
-        .from('clientes')
-        .select('*')
-        .eq('cliente_id', TENANT_ID)
+      let consulta = sb.from('clientes').select('*').eq('cliente_id', TENANT_ID);
+      if (desde) consulta = consulta.gte('atualizado_em', desde);
+      const { data, error } = await consulta
         .order('nome')
+        .order('id')
         .range(from, from + pageSize - 1);
       if (error) return { data: todos, error };
       if (!data || !data.length) break;
@@ -403,23 +411,124 @@
     return { data: todos, error: null };
   }
 
-  async function loadAllData() {
-    S.loading = true;
-    render();
+  // ---------- Recarga leve ----------
+  const CLIENTES_MARGEM_MS = 10 * 60 * 1000; // folga para aparelho com relógio atrasado
+  const CLIENTES_COMPLETO_MAX_MS = 6 * 60 * 60 * 1000; // de tempos em tempos busca a lista inteira de novo
+  const RECARGA_AO_VOLTAR_MS = 2 * 60 * 1000;
+  let cargaSeq = 0; // só a carga mais nova grava o resultado
+  let cargaAtual = null;
+  let cargasEmAndamento = 0;
+  let ultimaCargaOk = 0; // relógio do aparelho, usado só para medir "faz mais de 2 minutos"
+  let clientesCompletos = false; // a lista inteira de clientes já veio?
+  let clientesCompletosEm = 0;
+  let clientesMaxAtualizado = null; // maior atualizado_em já visto (carimbo gravado no banco)
+  const itensVendaCarregados = new Set();
+  const ordemNome = new Intl.Collator('pt');
+
+  function cursorClientes() {
+    const t = Date.parse(clientesMaxAtualizado || '');
+    return Number.isFinite(t) ? new Date(t - CLIENTES_MARGEM_MS).toISOString() : null;
+  }
+
+  function anotarMaxClientes(lista) {
+    for (const c of lista) {
+      const t = Date.parse(c.atualizado_em || '');
+      if (Number.isFinite(t) && !(t <= Date.parse(clientesMaxAtualizado || ''))) clientesMaxAtualizado = c.atualizado_em;
+    }
+  }
+
+  // Junta os clientes alterados na lista já carregada (por id), mantendo a ordem por nome
+  function mesclarClientes(alterados) {
+    for (const novo of alterados) {
+      const i = S.clientes.findIndex((c) => c.id === novo.id);
+      if (i >= 0 && S.clientes[i].nome === novo.nome) {
+        S.clientes[i] = novo;
+        continue;
+      }
+      if (i >= 0) S.clientes.splice(i, 1);
+      const pos = S.clientes.findIndex((c) => ordemNome.compare(String(c.nome || ''), String(novo.nome || '')) > 0);
+      if (pos < 0) S.clientes.push(novo);
+      else S.clientes.splice(pos, 0, novo);
+    }
+  }
+
+  // Itens das vendas carregadas, em lotes. Antes vinha um corte fixo de 2000 linhas sem ordem
+  // e os itens das vendas recentes ficavam de fora. Falha de um lote não derruba o resto da carga.
+  async function carregarItensVendas(vendaIds) {
+    const porVenda = {};
+    const carregados = [];
+    const lotes = [];
+    for (let i = 0; i < vendaIds.length; i += 100) lotes.push(vendaIds.slice(i, i + 100));
+    await Promise.all(lotes.map(async (lote) => {
+      try {
+        const linhas = [];
+        for (let from = 0; from < 50000; from += 1000) {
+          const { data, error } = await sb.from('venda_itens').select('*').in('venda_id', lote)
+            .order('venda_id').order('produto_codigo').order('id').range(from, from + 999);
+          if (error) throw error;
+          linhas.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        for (const it of linhas) {
+          if (!porVenda[it.venda_id]) porVenda[it.venda_id] = [];
+          porVenda[it.venda_id].push(it);
+        }
+        carregados.push(...lote);
+      } catch (err) {
+        console.error(err);
+      }
+    }));
+    return { porVenda, carregados };
+  }
+
+  // Redesenha sem tirar a pessoa do lugar (foco e rolagem da página)
+  function renderMantendoLugar() {
+    const el = document.activeElement;
+    const foco = el && el.id && $('#app').contains(el)
+      ? { id: el.id, pos: /^(INPUT|TEXTAREA)$/.test(el.tagName) ? el.selectionStart : null }
+      : null;
+    const x = window.scrollX;
+    const y = window.scrollY;
+    render(foco);
+    window.scrollTo(x, y);
+  }
+
+  // silencioso: não mostra "Carregando dados do banco..." e busca só os clientes alterados.
+  // Sem opções (primeira carga, troca de login e botão Atualizar): carga completa e visível.
+  function loadAllData(opcoes = {}) {
+    const seq = ++cargaSeq;
+    const carga = executarCarga(seq, opcoes);
+    cargaAtual = carga;
+    // Se outra carga começou depois, espera a mais nova (quem chamou continua com dados frescos)
+    return carga.then(() => (seq === cargaSeq ? undefined : cargaAtual));
+  }
+
+  async function executarCarga(seq, { silencioso = false, semAviso = false } = {}) {
+    const atual = () => seq === cargaSeq;
+    cargasEmAndamento += 1;
+    if (!silencioso) {
+      clientesCompletos = false;
+      S.loading = true;
+      render();
+    }
     try {
       const { data: perfil, error: perfilError } = await sb.from('usuarios_painel')
         .select('*').eq('cliente_id', TENANT_ID).eq('auth_user_id', S.session.user.id).maybeSingle();
       if (perfilError) throw perfilError;
-      if (!S.session) return;
+      if (!atual() || !S.session) return;
       S.perfil = perfil;
-      if (!S.perfil?.ativo) return;
+      if (!S.perfil?.ativo) {
+        ultimaCargaOk = Date.now();
+        return;
+      }
+      const desdeClientes = clientesCompletos && Date.now() - clientesCompletosEm < CLIENTES_COMPLETO_MAX_MS
+        ? cursorClientes() : null;
       const [
         empRes,
         catRes,
         prodRes,
         cliRes,
         venRes,
-        itensRes,
         pagRes,
         cpRes,
         rotRes,
@@ -443,9 +552,8 @@
         isGestao()
           ? sb.from('produtos').select('*').eq('cliente_id', TENANT_ID).order('nome').limit(1000)
           : sb.rpc('catalogo_venda_cn'),
-        fetchAllClientes(),
+        fetchAllClientes(desdeClientes),
         sb.from('vendas').select('*').eq('cliente_id', TENANT_ID).order('fechada_em', { ascending: false }).limit(500),
-        sb.from('venda_itens').select('*').limit(2000),
         sb.from('pagamentos_clientes').select('*').eq('cliente_id', TENANT_ID).order('data_pagamento', { ascending: false }).limit(500),
         isGestao() ? sb.from('contas_pagar').select('*').eq('cliente_id', TENANT_ID).order('vencimento').limit(500) : {},
         sb.from('rotas').select('*').eq('cliente_id', TENANT_ID).order('nome'),
@@ -466,11 +574,24 @@
         isGestao() ? sb.from('credito_cliente_movimentos').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(500) : {},
       ]);
 
+      if (!atual()) return;
       if (venRes.error) throw venRes.error;
+      const idsVendas = [...new Set([...(venRes.data || []), ...(receberRes.data || [])].map((v) => v.id))];
+      const itensRes = await carregarItensVendas(
+        silencioso ? idsVendas.filter((id) => !itensVendaCarregados.has(id)) : idsVendas);
+      if (!atual()) return;
       S.empresas = empRes.data || [];
       S.categorias = catRes.data || [];
       S.produtos = prodRes.data || [];
-      S.clientes = cliRes.data || [];
+      if (desdeClientes) {
+        if (!cliRes.error) mesclarClientes(cliRes.data || []);
+      } else if (!cliRes.error || !S.clientes.length) {
+        S.clientes = cliRes.data || [];
+        clientesMaxAtualizado = null;
+        clientesCompletos = !cliRes.error;
+        clientesCompletosEm = Date.now();
+      }
+      if (!cliRes.error) anotarMaxClientes(cliRes.data || []);
       S.vendas = venRes.data || [];
       S.pagamentos = pagRes.data || [];
       S.contasPagar = cpRes.data || [];
@@ -498,12 +619,13 @@
       if (!S.entradaVenc) S.entradaVenc = addDaysIso(30);
       if (!isGestao()) S.tab = 'pdv';
 
-      const byVenda = {};
-      for (const it of itensRes.data || []) {
-        if (!byVenda[it.venda_id]) byVenda[it.venda_id] = [];
-        byVenda[it.venda_id].push(it);
+      if (silencioso) {
+        Object.assign(S.vendaItensByVenda, itensRes.porVenda);
+      } else {
+        S.vendaItensByVenda = itensRes.porVenda;
+        itensVendaCarregados.clear();
       }
-      S.vendaItensByVenda = byVenda;
+      itensRes.carregados.forEach((id) => itensVendaCarregados.add(id));
 
       if (!S.pdvEmpresaId && S.empresas.length) {
         const cnMain = S.empresas.find((e) => !isFariasEmpresa(e)) || S.empresas[0];
@@ -517,14 +639,47 @@
       if (isGestao() && (S.tab === 'produtos' || S.tab === 'pdv')) void carregarMaisVendidos();
       if (isGestao() && S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
       if (isGestao() && S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
+      if (isDono() && S.tab === 'equipe') void carregarConviteEquipe();
+      ultimaCargaOk = Date.now();
+      recuperarPedidoLocalPdv();
     } catch (err) {
       console.error(err);
-      toast('Erro ao carregar dados do banco. Tente atualizar.');
+      if (atual() && !semAviso) toast('Erro ao carregar dados do banco. Tente atualizar.');
     } finally {
-      S.loading = false;
-      render();
+      cargasEmAndamento -= 1;
+      if (atual()) {
+        S.loading = false;
+        if (silencioso) renderMantendoLugar();
+        else render();
+      }
     }
   }
+
+  // Campo da tela preenchido e ainda não salvo? (evita recarregar por cima do que a pessoa digitou)
+  function temCampoAlterado() {
+    return [...document.querySelectorAll('#app input, #app textarea, #app select')].some((el) => {
+      if (el.tagName === 'SELECT') {
+        const padrao = [...el.options].findIndex((o) => o.defaultSelected);
+        return el.selectedIndex !== (padrao < 0 ? 0 : padrao);
+      }
+      if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+      return el.value !== el.defaultValue;
+    });
+  }
+
+  // Ao voltar para o app (celular desbloqueado, troca de aba), atualiza sem piscar a tela
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') {
+      salvarPedidoLocalPdv();
+      return;
+    }
+    if (!S.session || cargasEmAndamento > 0) return;
+    if (Date.now() - ultimaCargaOk < RECARGA_AO_VOLTAR_MS) return;
+    if ($('#modalBg').classList.contains('open') || S.pdvBusy || S.pdvSalvando) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    if (temCampoAlterado()) return;
+    void loadAllData({ silencioso: true, semAviso: true });
+  });
 
   async function initAuth() {
     const { data } = await sb.auth.getSession();
@@ -540,6 +695,10 @@
       const prevId = S.session?.user?.id;
       S.session = session;
       if (session?.user?.id !== prevId) {
+        pdvLocalPronto = false; // o pedido guardado no aparelho é de cada login
+        clientesCompletos = false;
+        ultimaCargaOk = 0;
+        S.conviteEquipe = { dados: null, carregado: false, erro: false };
         resetPdvPedido();
         S.pdvRascunhos = [];
         S.pdvClientId = '';
@@ -1163,7 +1322,7 @@
             if (errPag) throw errPag;
             closeModal();
             toast(`${listaCheques.length} ${listaCheques.length === 1 ? 'cheque registrado' : 'cheques registrados'} em caixa e pagamento baixado!`);
-            await loadAllData();
+            await loadAllData({ silencioso: true });
           },
         });
         return;
@@ -1186,7 +1345,7 @@
         if (error) throw error;
         closeModal();
         toast('Pagamento registrado e limite do cliente atualizado!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         console.error(err);
         toast(`Erro ao registrar pagamento: ${err.message}`);
@@ -1248,7 +1407,7 @@
         if (data?.pecas_devolvidas > 0) extra.push(`${data.pecas_devolvidas} peça(s) devolvida(s) ao estoque`);
         if (data?.cheques_cancelados > 0) extra.push(`${data.cheques_cancelados} cheque(s) cancelado(s)`);
         toast(`Pedido ${venda.numero_pedido} cancelado${extra.length ? ' (' + extra.join(' · ') + ')' : ''}.`);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         console.error(err);
         toast(`Não foi possível cancelar: ${err.message}`);
@@ -1381,7 +1540,7 @@
         if (error) throw error;
         closeModal();
         toast(`Saldo anterior ${data?.numero_pedido || ''} lançado (${data?.status || 'Em aberto'})!`);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         console.error(err);
         toast(`Erro ao lançar saldo: ${err.message}`);
@@ -1535,7 +1694,7 @@
           toast('Produto atualizado no banco!');
         }
         closeModal();
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         console.error(err);
         toast(`Erro ao salvar produto: ${err.message}`);
@@ -1611,7 +1770,7 @@
         if (error) throw error;
         closeModal();
         toast('Conta a pagar salva!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro: ${err.message}`);
         btn.disabled = false;
@@ -1872,7 +2031,7 @@
             if (error) throw error;
             closeModal();
             toast(`${payload.length} ${payload.length === 1 ? 'cheque registrado' : 'cheques registrados'} em caixa!`);
-            await loadAllData();
+            await loadAllData({ silencioso: true });
           }
         } catch (err) {
           console.error(err);
@@ -2015,7 +2174,7 @@
         if (error) throw error;
         closeModal();
         toast('Fornecedor cadastrado!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
         if (onCreated && data) onCreated(data);
       } catch (err) {
         toast(`Erro ao cadastrar fornecedor: ${err.message}`);
@@ -2149,7 +2308,7 @@
         toast(data?.status === 'Paga'
           ? 'Conta quitada com sucesso!'
           : `Baixa parcial registrada! Saldo restante: ${fmtMoney(data?.saldo_restante || 0)}`);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro ao dar baixa: ${err.message}`);
         btn.disabled = false;
@@ -2212,7 +2371,7 @@
         if (error) throw error;
         closeModal();
         toast('Cheque vinculado ao fornecedor e baixa registrada!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro ao vincular cheque: ${err.message}`);
         btn.disabled = false;
@@ -2290,10 +2449,11 @@
     const venc = aPrazo ? vencidoCliente(cli) : { valor: 0, qtd: 0 };
     const cliBloqueado = aPrazo && !!cli.bloqueado;
     const vencidoBlocked = aPrazo && venc.valor > 0;
-    const limiteBlocked = aPrazo && Number(cli.valor_usado) + total > Number(cli.limite_credito);
+    const limiteEstourado = aPrazo && Number(cli.valor_usado) + total > Number(cli.limite_credito);
+    const limiteBlocked = TRAVAR_LIMITE_CREDITO && limiteEstourado; // por enquanto o limite só avisa
     const creditBlocked = cliBloqueado || vencidoBlocked || limiteBlocked;
     return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked,
-      cliBloqueado, vencidoBlocked, limiteBlocked, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+      cliBloqueado, vencidoBlocked, limiteBlocked, limiteEstourado, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
   }
 
   // Valor vencido real do cliente: o cadastro pode estar desatualizado (nota "Em aberto" que já venceu),
@@ -2377,14 +2537,12 @@
     S.pdvStep = 'itens';
     S.pdvPrecosCliente = {};
     S.pdvPrecosCarregando = false;
+    salvarPedidoLocalPdv(); // pedido zerado: apaga na hora a cópia guardada no aparelho
   }
 
-  async function salvarRascunhoPdv() {
-    if (!S.pdvCart.length || S.pdvSalvando || S.pdvBusy) return false;
-    aplicarMinimosPagamentoPdv();
-    const usuarioId = S.session?.user?.id;
-    const atual = S.pdvRascunho;
-    const pedido = {
+  // O pedido no formato dos rascunhos: o mesmo para o banco (rascunho) e para a cópia no aparelho
+  function pedidoPdvAtual() {
+    return {
       empresaId: getEmpresaPdv().id,
       clienteId: S.pdvClientId,
       clienteNomeLivre: S.pdvCliNomeLivre || '',
@@ -2395,6 +2553,98 @@
       desconto: S.pdvDescPct,
       entrega: S.pdvEntrega,
     };
+  }
+
+  // ---------- Pedido em andamento guardado no aparelho (não vai para o banco) ----------
+  const PEDIDO_LOCAL_HORAS = 24;
+  let pdvLocalPronto = false; // só grava/apaga depois da primeira carga (e da tentativa de recuperar)
+  let pdvLocalUltimo = null; // último conteúdo gravado ('' = nada guardado, null = não sei)
+
+  function chavePedidoLocalPdv() {
+    const id = S.session?.user?.id;
+    return id ? `cn-pdv-pedido:${id}` : '';
+  }
+
+  function apagarPedidoLocalPdv() {
+    pdvLocalUltimo = '';
+    try {
+      const chave = chavePedidoLocalPdv();
+      if (chave) localStorage.removeItem(chave);
+    } catch (err) { /* aparelho sem armazenamento: segue sem a cópia */ }
+  }
+
+  function conteudoPedidoLocalPdv() {
+    return JSON.stringify({
+      pedido: pedidoPdvAtual(),
+      rascunho: S.pdvRascunho ? { id: S.pdvRascunho.id, versao: S.pdvRascunho.versao } : null,
+      enviando: !!S.pdvBusy, // a venda estava sendo enviada: ao recuperar, avisa para conferir
+    });
+  }
+
+  function salvarPedidoLocalPdv() {
+    const chave = chavePedidoLocalPdv();
+    if (!pdvLocalPronto || !chave) return;
+    if (!S.pdvCart.length) {
+      if (pdvLocalUltimo !== '') apagarPedidoLocalPdv();
+      return;
+    }
+    try {
+      const conteudo = conteudoPedidoLocalPdv();
+      if (conteudo === pdvLocalUltimo) return;
+      localStorage.setItem(chave, JSON.stringify({ v: 1, usuario: S.session.user.id, salvoEm: Date.now(), ...JSON.parse(conteudo) }));
+      pdvLocalUltimo = conteudo;
+    } catch (err) { /* armazenamento cheio ou bloqueado: segue sem a cópia */ }
+  }
+
+  // Depois da primeira carga: se o carrinho está vazio e há pedido deste login com menos de 24 h, traz de volta
+  function recuperarPedidoLocalPdv() {
+    if (pdvLocalPronto) return;
+    const chave = chavePedidoLocalPdv();
+    if (!chave) return;
+    let salvo = null;
+    try {
+      salvo = JSON.parse(localStorage.getItem(chave) || 'null');
+    } catch (err) {
+      salvo = null;
+    }
+    const valido = salvo && salvo.usuario === S.session.user.id
+      && Date.now() - Number(salvo.salvoEm) < PEDIDO_LOCAL_HORAS * 3600 * 1000
+      && Array.isArray(salvo.pedido?.itens) && salvo.pedido.itens.length > 0;
+    if (!valido || S.pdvCart.length) {
+      pdvLocalPronto = true;
+      pdvLocalUltimo = null;
+      if (!valido) apagarPedidoLocalPdv();
+      return;
+    }
+    // Mantém a ligação com o rascunho do banco (mesmo id e versão) para não criar rascunho repetido
+    const vinculo = salvo.rascunho?.id ? salvo.rascunho : null;
+    const noBanco = vinculo && S.pdvRascunhos.find((r) => r.id === vinculo.id && r.versao === vinculo.versao);
+    try {
+      aplicarPedidoPdv(salvo.pedido, noBanco || (vinculo ? { id: vinculo.id, versao: vinculo.versao, pedido: salvo.pedido } : null));
+    } catch (err) {
+      // cópia estragada: descarta e segue com o PDV vazio
+      console.error(err);
+      resetPdvPedido();
+      pdvLocalPronto = true;
+      apagarPedidoLocalPdv();
+      return;
+    }
+    pdvLocalPronto = true;
+    pdvLocalUltimo = conteudoPedidoLocalPdv(); // igual ao guardado: mantém a hora em que foi salvo
+    carregarPrecosCliente();
+    toast(salvo.enviando
+      ? 'Pedido recuperado. Antes de finalizar, confira se esta venda já não foi registrada.'
+      : vinculo && !noBanco
+        ? 'Pedido recuperado. O rascunho dele mudou em outra tela: confira em "Rascunhos".'
+        : S.tab === 'pdv' ? 'Pedido recuperado' : 'Pedido recuperado. Ele está em "Vender".');
+  }
+
+  async function salvarRascunhoPdv() {
+    if (!S.pdvCart.length || S.pdvSalvando || S.pdvBusy) return false;
+    aplicarMinimosPagamentoPdv();
+    const usuarioId = S.session?.user?.id;
+    const atual = S.pdvRascunho;
+    const pedido = pedidoPdvAtual();
     S.pdvSalvando = true;
     render();
     try {
@@ -2421,8 +2671,8 @@
     }
   }
 
-  function editarRascunhoPdv(rascunho) {
-    const pedido = rascunho.pedido;
+  // Coloca um pedido salvo (rascunho do banco ou cópia do aparelho) de volta no PDV
+  function aplicarPedidoPdv(pedido, rascunho) {
     resetPdvPedido();
     S.pdvRascunho = rascunho;
     S.pdvEmpresaId = pedido.empresaId || '';
@@ -2445,6 +2695,10 @@
     S.pdvPrazoCustom = pedido.prazoCustom;
     S.pdvDescPct = pedido.desconto;
     S.pdvEntrega = pedido.entrega;
+  }
+
+  function editarRascunhoPdv(rascunho) {
+    aplicarPedidoPdv(rascunho.pedido, rascunho);
     S.tab = 'pdv';
     carregarPrecosCliente();
     closeModal();
@@ -2842,7 +3096,7 @@
           ? ' Pix do dia e estoque atualizados.'
           : ' Estoque atualizado.';
       toast(`Venda ${data.numero_pedido} fechada!${detalheToast}`);
-      await loadAllData();
+      await loadAllData({ silencioso: true });
       if (data?.id) openReceiptModal(data.id);
     } catch (err) {
       console.error(err);
@@ -2989,11 +3243,15 @@
           <div class="lrow">
             <div>
               <strong>${esc(u.nome)}</strong> <span class="bdg b-a">Aguardando aprovação</span>
-              <div class="csub">${esc(u.email)} · Perfil: ${esc(u.papel)}</div>
+              <div class="csub">${esc(u.email)}</div>
             </div>
-            <button type="button" class="btn bwa bsm" data-aprovar-usuario="${esc(u.id)}">Aprovar acesso</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <label class="csub">Perfil <select class="inp" style="width:auto;display:inline-block" aria-label="Perfil de ${esc(u.nome)}">${[...new Set(['vendedor', 'gerente', u.papel])].map((papel) => `<option ${papel === u.papel ? 'selected' : ''}>${esc(papel)}</option>`).join('')}</select></label>
+              <button type="button" class="btn bwa bsm" data-aprovar-usuario="${esc(u.id)}">Aprovar acesso</button>
+            </div>
           </div>`).join('') : '<div class="csub">Nenhum usuário pendente no momento. Todos os acessos cadastrados estão liberados.</div>'}
-      </section>` : ''}
+      </section>
+      ${renderConviteEquipe()}` : ''}
       <section class="card">
         <div class="chead"><h2 class="ctitle">Equipe e metas do dia (${S.equipe.length})</h2></div>
         ${S.equipe.map((u) => {
@@ -3015,6 +3273,95 @@
           </div>`;
         }).join('')}
       </section>`;
+  }
+
+  // ---------- Convite para a equipe (link de cadastro) ----------
+  function linkConviteEquipe(codigo) {
+    return `${location.origin}${location.pathname}?convite=${encodeURIComponent(codigo)}`;
+  }
+
+  function renderConviteEquipe() {
+    const convite = S.conviteEquipe.dados;
+    return `
+      <section class="card" id="cardConviteEquipe" style="margin-bottom:14px">
+        <div class="chead" style="margin-bottom:6px">
+          <div>
+            <h2 class="ctitle">Convite para a equipe</h2>
+            <div class="csub">Mande o link para quem vai trabalhar com você. A pessoa cria o próprio acesso e aparece aqui em cima para você aprovar.</div>
+          </div>
+        </div>
+        ${convite ? `
+          <input class="inp" id="conviteLink" readonly value="${esc(linkConviteEquipe(convite.codigo))}" aria-label="Link de cadastro" />
+          <div class="csub" style="margin:6px 0 10px">Vale até ${new Date(convite.expira_em).toLocaleDateString('pt-BR')}. Ninguém entra no painel sem a sua aprovação.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn bp bsm" id="btnCopiarConvite">Copiar link</button>
+            <button type="button" class="btn bwa bsm" id="btnWhatsConvite">Enviar no WhatsApp</button>
+            <button type="button" class="btn bs bsm" id="btnCancelarConvite">Cancelar convite</button>
+          </div>` : `
+          <div class="csub" style="margin-bottom:10px">${S.conviteEquipe.erro
+            ? 'Não foi possível consultar o convite agora. Toque em Atualizar e tente de novo.'
+            : S.conviteEquipe.carregado ? 'Nenhum link de cadastro ativo.' : 'Consultando convite...'}</div>
+          <button type="button" class="btn bp bsm" id="btnGerarConvite">Gerar link de cadastro</button>`}
+      </section>`;
+  }
+
+  let pedidoConviteEquipe = 0;
+  async function carregarConviteEquipe() {
+    if (!isDono()) return;
+    const req = ++pedidoConviteEquipe;
+    const usuario = S.session?.user?.id;
+    const { data, error } = await sb.rpc('convite_equipe_atual_cn');
+    if (req !== pedidoConviteEquipe || usuario !== S.session?.user?.id) return;
+    if (error) console.error(error);
+    const antes = JSON.stringify(S.conviteEquipe);
+    S.conviteEquipe = { dados: error ? S.conviteEquipe.dados : (data || null), carregado: true, erro: !!error };
+    // Só redesenha se mudou (não apaga o que o dono estiver digitando na tela da equipe)
+    if (S.tab === 'equipe' && JSON.stringify(S.conviteEquipe) !== antes) renderMantendoLugar();
+  }
+
+  function bindConviteEquipe() {
+    $('#btnGerarConvite')?.addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      pedidoConviteEquipe++;
+      const { data, error } = await sb.rpc('gerar_convite_equipe_cn');
+      if (error || !data?.codigo) {
+        console.error(error);
+        toast('Não foi possível gerar o link. Tente de novo.');
+      } else {
+        S.conviteEquipe = { dados: data, carregado: true, erro: false };
+        toast('Link de cadastro pronto. Agora é só enviar para a equipe.');
+      }
+      if (S.tab === 'equipe') renderMantendoLugar();
+    });
+    $('#btnCopiarConvite')?.addEventListener('click', async () => {
+      const campo = $('#conviteLink');
+      try {
+        await navigator.clipboard.writeText(campo.value);
+        toast('Link copiado!');
+      } catch {
+        campo.focus();
+        campo.select();
+        toast('Não foi possível copiar sozinho. O link ficou selecionado: copie por aqui.');
+      }
+    });
+    $('#btnWhatsConvite')?.addEventListener('click', () => {
+      const texto = `Olá! Para criar o seu acesso ao Painel CN Variedades, abra este link e preencha seus dados:\n${$('#conviteLink').value}\nDepois é só aguardar a liberação.`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, '_blank', 'noopener');
+    });
+    $('#btnCancelarConvite')?.addEventListener('click', async (e) => {
+      if (!confirm('Cancelar o convite? O link enviado deixa de funcionar.')) return;
+      e.currentTarget.disabled = true;
+      pedidoConviteEquipe++;
+      const { error } = await sb.rpc('cancelar_convite_equipe_cn');
+      if (error) {
+        console.error(error);
+        toast('Não foi possível cancelar o convite. Tente de novo.');
+      } else {
+        S.conviteEquipe = { dados: null, carregado: true, erro: false };
+        toast('Convite cancelado. O link antigo não funciona mais.');
+      }
+      if (S.tab === 'equipe') renderMantendoLugar();
+    });
   }
 
   function abrirCadastroUsuario() {
@@ -3047,7 +3394,7 @@
         form.reset();
         closeModal();
         toast('Usuário cadastrado e acesso liberado.');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(err.message);
         botao.disabled = false;
@@ -3065,6 +3412,35 @@
             <p>Vendas, Clientes, Estoque (311 produtos reais) e Financeiro</p>
           </div>
           ${S.authMsg ? `<div class="auth-msg ${S.authMsg.kind}">${esc(S.authMsg.text)}</div>` : ''}
+          ${S.conviteCodigo && S.authModo === 'convite' ? `
+          <form id="frmConvite" style="display:flex;flex-direction:column;gap:11px">
+            <h2 class="ctitle" style="text-align:center">Criar meu acesso</h2>
+            <div class="field">
+              <label>Seu nome</label>
+              <input class="inp" id="cvNome" required maxlength="120" autocomplete="name" />
+            </div>
+            <div class="field">
+              <label>E-mail</label>
+              <input class="inp" id="cvEmail" type="email" required maxlength="254" placeholder="seu@email.com" autocomplete="email" />
+            </div>
+            <div class="field">
+              <label>Crie uma senha (8 ou mais caracteres)</label>
+              <input class="inp" id="cvSenha" type="password" required minlength="8" maxlength="72" autocomplete="new-password" />
+            </div>
+            <div class="field">
+              <label>Repita a senha</label>
+              <input class="inp" id="cvSenha2" type="password" required minlength="8" maxlength="72" autocomplete="new-password" />
+            </div>
+            <button type="submit" class="btn bp bblock" id="btnConviteSubmit" style="padding:10px">
+              Criar meu acesso
+            </button>
+          </form>
+          <p style="font-size:11px;color:var(--mut);text-align:center">
+            Depois de criar, o dono libera a sua entrada no painel.
+          </p>
+          <button type="button" class="btn bs bblock" id="btnJaTenhoAcesso">Já tenho acesso</button>
+        </div>
+      </div>` : `
           <form id="frmAuth" style="display:flex;flex-direction:column;gap:11px">
             <div class="field">
               <label>E-mail</label>
@@ -3081,8 +3457,9 @@
           <p style="font-size:11px;color:var(--mut);text-align:center">
             O dono cadastra os acessos à equipe.
           </p>
+          ${S.conviteCodigo ? '<button type="button" class="btn bs bblock" id="btnVoltarConvite">Criar meu acesso</button>' : ''}
         </div>
-      </div>`;
+      </div>`}`;
   }
 
   let pedidoDashMargem = 0;
@@ -3944,6 +4321,10 @@
           </div>
 
           ${t.descVal > 0 ? `<div class="csub">Subtotal ${fmtMoney(t.subtotal)} · desconto −${fmtMoney(t.descVal)}</div>` : ''}
+
+          ${t.limiteEstourado && !t.limiteBlocked && Number(t.cli.limite_credito) > 0
+            ? `<div class="csub" id="pdvAvisoLimite">Aviso: esta venda passa do limite de crédito do cliente (disponível ${fmtMoney(Math.max(0, Number(t.cli.limite_credito) - Number(t.cli.valor_usado)))}). Pode finalizar normalmente.</div>`
+            : ''}
 
           ${
             t.needsOverride
@@ -5624,7 +6005,7 @@
           const { error } = await sb.from('rotas').update(payload).eq('id', rota.id);
           if (error) throw error;
           if (nomeAntigo && nomeAntigo !== nome) {
-            await sb.from('clientes').update({ rota: nome }).eq('cliente_id', TENANT_ID).eq('rota', nomeAntigo);
+            await sb.from('clientes').update({ rota: nome, atualizado_em: new Date().toISOString() }).eq('cliente_id', TENANT_ID).eq('rota', nomeAntigo);
           }
           toast('Rota atualizada!');
         } else {
@@ -5645,7 +6026,7 @@
           toast('Nova rota criada!');
         }
         closeModal();
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro ao salvar rota: ${err.message}`);
         btn.disabled = false;
@@ -5713,7 +6094,7 @@
         if (error) throw error;
         closeModal();
         toast('Pedido somado na carga da rota!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro: ${err.message}`);
         btn.disabled = false;
@@ -5796,20 +6177,20 @@
       });
       $('#btnRotaNovoCliModal')?.addEventListener('click', () => {
         openNewClientModal(async (novoCli) => {
-          await sb.from('clientes').update({ rota: rota.nome }).eq('id', novoCli.id);
+          await sb.from('clientes').update({ rota: rota.nome, atualizado_em: new Date().toISOString() }).eq('id', novoCli.id);
           toast(`${novoCli.nome} cadastrado e incluído em ${rota.nome}!`);
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         });
       });
       $('#btnAddTodosSug')?.addEventListener('click', async () => {
         const lote = sug.slice(0, 60).map((c) => c.id);
         if (!lote.length) return;
-        const { error } = await sb.from('clientes').update({ rota: rota.nome }).in('id', lote);
+        const { error } = await sb.from('clientes').update({ rota: rota.nome, atualizado_em: new Date().toISOString() }).in('id', lote);
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast(`${lote.length} clientes incluídos em ${rota.nome}!`);
           closeModal();
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
       document.querySelectorAll('[data-add-cli-rota]').forEach((b) => {
@@ -5819,7 +6200,7 @@
           const paradaMatch = paradas.find((p) => foldText(p.cidade || p.nome) === foldText(cli?.cidade || ''))?.nome || null;
           b.disabled = true;
           b.textContent = '...';
-          const { error } = await sb.from('clientes').update({ rota: rota.nome, rota_parada: paradaMatch }).eq('id', cid);
+          const { error } = await sb.from('clientes').update({ rota: rota.nome, rota_parada: paradaMatch, atualizado_em: new Date().toISOString() }).eq('id', cid);
           if (error) {
             toast(`Erro: ${error.message}`);
             b.disabled = false;
@@ -6872,6 +7253,7 @@
     }
     root.innerHTML = renderApp();
     bindAppEvents();
+    salvarPedidoLocalPdv();
     document.querySelectorAll('.subtabs').forEach((barra) => {
       const ativo = barra.querySelector('.on');
       if (ativo && barra.scrollWidth > barra.clientWidth) {
@@ -6893,7 +7275,66 @@
     S.pdvWantFocus = false;
   }
 
+  function tirarConviteDoEndereco() {
+    S.conviteCodigo = '';
+    try {
+      const url = new URL(location.href);
+      url.searchParams.delete('convite');
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch (err) { /* segue: o convite só fica no endereço */ }
+  }
+
   function bindAuthEvents() {
+    $('#btnJaTenhoAcesso')?.addEventListener('click', () => {
+      S.authModo = 'login';
+      S.authMsg = null;
+      render();
+    });
+    $('#btnVoltarConvite')?.addEventListener('click', () => {
+      S.authModo = 'convite';
+      S.authMsg = null;
+      render();
+    });
+    $('#frmConvite')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const campos = ['cvNome', 'cvEmail', 'cvSenha', 'cvSenha2'];
+      // Mostra o aviso sem apagar o que a pessoa já preencheu
+      const avisar = (text) => {
+        const valores = campos.map((id) => $(`#${id}`)?.value || '');
+        S.authMsg = { kind: 'err', text };
+        render();
+        campos.forEach((id, i) => { if ($(`#${id}`)) $(`#${id}`).value = valores[i]; });
+      };
+      const nome = $('#cvNome').value.trim();
+      const email = $('#cvEmail').value.trim().toLowerCase();
+      const senha = $('#cvSenha').value;
+      if (!nome) return avisar('Preencha o seu nome.');
+      if (senha.length < 8) return avisar('A senha precisa ter 8 caracteres ou mais.');
+      if (senha !== $('#cvSenha2').value) return avisar('As duas senhas não estão iguais. Digite de novo.');
+      const btn = $('#btnConviteSubmit');
+      btn.disabled = true;
+      btn.textContent = 'Aguarde...';
+      try {
+        const { error } = await sb.functions.invoke('solicitar-acesso-cn', {
+          body: { convite: S.conviteCodigo, nome, email, senha },
+        });
+        if (error) {
+          const detalhe = await error.context?.json?.().catch(() => null);
+          throw new Error(detalhe?.erro || 'Não foi possível concluir o cadastro. Fale com o dono.');
+        }
+      } catch (err) {
+        return avisar(err.message || 'Não foi possível concluir o cadastro. Fale com o dono.');
+      }
+      // Acesso criado: tira o convite do endereço e entra (a pessoa cai em "Aguardando liberação")
+      tirarConviteDoEndereco();
+      S.authModo = 'login';
+      S.authMsg = null;
+      const { error: erroEntrar } = await sb.auth.signInWithPassword({ email, password: senha });
+      if (erroEntrar) {
+        S.authMsg = { kind: 'ok', text: 'Acesso criado! Entre com o seu e-mail e a sua senha.' };
+        render();
+      }
+    });
     $('#frmAuth')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#btnAuthSubmit');
@@ -6933,6 +7374,7 @@
     if (S.tab === 'produtos' && S.prodFilter === 'MAIS_VENDIDOS') void carregarMaisVendidos();
     if (S.tab === 'fin' && S.finSubTab === 'vendas') void carregarVendasFinanceiro();
     if (S.tab === 'fin' && S.finSubTab === 'caixa') void carregarCaixaDia();
+    if (S.tab === 'equipe' && isDono()) void carregarConviteEquipe();
   }
 
   function bindAppEvents() {
@@ -6966,12 +7408,15 @@
     $('#btnSyncMob')?.addEventListener('click', doSync);
 
     const doLogout = async () => {
+      pdvLocalPronto = false;
+      apagarPedidoLocalPdv();
       await sb.auth.signOut();
       toast('Você saiu da conta.');
     };
     $('#btnLogout')?.addEventListener('click', doLogout);
     $('#btnLogoutMob')?.addEventListener('click', doLogout);
     $('#btnNovoUsuario')?.addEventListener('click', abrirCadastroUsuario);
+    bindConviteEquipe();
     document.querySelectorAll('[data-aprovar-usuario]').forEach((b) => {
       b.addEventListener('click', async () => {
         const u = S.equipe.find((x) => x.id === b.dataset.aprovarUsuario);
@@ -6980,7 +7425,7 @@
         b.textContent = 'Aprovando...';
         const { error } = await sb.rpc('definir_perfil_cn', {
           p_id: u.id,
-          p_papel: u.papel,
+          p_papel: b.closest('.lrow')?.querySelector('select')?.value || u.papel,
           p_ativo: true,
           p_meta: Number(u.meta_diaria || 0),
         });
@@ -6990,7 +7435,7 @@
           b.textContent = 'Aprovar acesso';
         } else {
           toast(`Acesso de ${u.nome} aprovado!`);
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -7012,7 +7457,7 @@
           return;
         }
         toast('Perfil e meta salvos.');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       });
     });
 
@@ -7518,7 +7963,7 @@
       if (error) toast(`Erro: ${error.message}`);
       else {
         toast('Cadastro do cliente atualizado!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       }
     });
 
@@ -7805,7 +8250,7 @@
         S.tab = 'fornecedores';
         S.fornSubTab = 'lista';
         toast(`Entrada lançada! +${data?.qtd_total || 0} peças no estoque e conta de ${fmtMoney(data?.total || 0)} no fornecedor.`);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         console.error(err);
         toast(`Erro ao lançar entrada: ${err.message}`);
@@ -7831,7 +8276,7 @@
           if (error) toast(`Erro ao atualizar cheque: ${error.message}`);
           else {
             toast(`Cheque marcado como ${novo}.`);
-            await loadAllData();
+            await loadAllData({ silencioso: true });
           }
         });
       });
@@ -7870,7 +8315,7 @@
         });
         if (error) throw error;
         toast('Pix do dia salvo na fila!');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       } catch (err) {
         toast(`Erro ao salvar Pix do dia: ${err.message}`);
         btn.disabled = false;
@@ -7884,7 +8329,7 @@
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast(item.ativo ? 'Pix pausado.' : 'Pix ativado.');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -7900,7 +8345,7 @@
           sb.from('pix_do_dia').update({ prioridade: c.prioridade }).eq('id', a.id),
           sb.from('pix_do_dia').update({ prioridade: a.prioridade }).eq('id', c.id),
         ]);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       });
     });
     document.querySelectorAll('[data-pix-del]').forEach((b) => {
@@ -7909,7 +8354,7 @@
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast('Pix removido da fila de hoje.');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -7966,7 +8411,7 @@
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast(novoSt === 'em_rota' ? 'Caminhão marcado como em rota! Agora você pode avisar os clientes.' : 'Caminhão liberado para esta rota!');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -7983,7 +8428,7 @@
       if (error) toast(`Erro: ${error.message}`);
       else {
         toast('Viagem encerrada! Novo ciclo da rota iniciado.');
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       }
     });
     $('#frmAddParada')?.addEventListener('submit', async (e) => {
@@ -7999,7 +8444,7 @@
       if (error) toast(`Erro ao adicionar parada: ${error.message}`);
       else {
         toast(`Parada "${nome}" adicionada!`);
-        await loadAllData();
+        await loadAllData({ silencioso: true });
       }
     });
     document.querySelectorAll('[data-parada-move]').forEach((b) => {
@@ -8014,7 +8459,7 @@
         [paradas[idx], paradas[alvo]] = [paradas[alvo], paradas[idx]];
         const cidades = paradas.map((p) => p.cidade || p.nome);
         const { error } = await sb.from('rotas').update({ paradas, cidades, atualizado_em: new Date().toISOString() }).eq('id', r.id);
-        if (!error) await loadAllData();
+        if (!error) await loadAllData({ silencioso: true });
       });
     });
     document.querySelectorAll('[data-parada-del]').forEach((b) => {
@@ -8028,7 +8473,7 @@
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast('Parada removida.');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -8041,7 +8486,7 @@
         const { error } = await sb.from('rotas').update({ pedidos_extras: extras, atualizado_em: new Date().toISOString() }).eq('id', r.id);
         if (!error) {
           toast('Pedido manual removido da carga.');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -8049,7 +8494,7 @@
       selEl.addEventListener('change', async () => {
         const cid = selEl.dataset.cliParada;
         const val = selEl.value || null;
-        const { error } = await sb.from('clientes').update({ rota_parada: val }).eq('id', cid);
+        const { error } = await sb.from('clientes').update({ rota_parada: val, atualizado_em: new Date().toISOString() }).eq('id', cid);
         if (error) toast(`Erro: ${error.message}`);
         else {
           const cli = S.clientes.find((x) => x.id === cid);
@@ -8084,11 +8529,11 @@
     document.querySelectorAll('[data-rota-rm-cli]').forEach((b) => {
       b.addEventListener('click', async () => {
         const cid = b.dataset.rotaRmCli;
-        const { error } = await sb.from('clientes').update({ rota: null, rota_parada: null }).eq('id', cid);
+        const { error } = await sb.from('clientes').update({ rota: null, rota_parada: null, atualizado_em: new Date().toISOString() }).eq('id', cid);
         if (error) toast(`Erro: ${error.message}`);
         else {
           toast('Cliente removido desta rota.');
-          await loadAllData();
+          await loadAllData({ silencioso: true });
         }
       });
     });
@@ -8134,6 +8579,8 @@
     }
     if (e.target.closest('[data-sheet-logout]')) {
       closeModal();
+      pdvLocalPronto = false;
+      apagarPedidoLocalPdv();
       await sb.auth.signOut();
       toast('Você saiu da conta.');
       return;
