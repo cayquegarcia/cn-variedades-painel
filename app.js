@@ -3031,7 +3031,160 @@
     }
   }
 
-  async function fecharVenda() {
+  // ---------- Primeiro limite de crédito (pergunta ao finalizar venda a prazo) ----------
+  const LIMITE_CREDITO_MAXIMO = 1000000; // mesmo teto de public.definir_primeiro_limite_cn no banco
+  const ESPERA_GRAVAR_LIMITE_MS = 12000; // internet ruim: passou disso, desiste do limite e segue a venda
+
+  // Entende "500", "500,00", "1.500,00" e "1500.50". Devolve NaN quando não dá para entender.
+  function parseValorReais(texto) {
+    let s = String(texto ?? '').replace(/R\$/i, '').replace(/\s/g, '');
+    if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+    if (!/^\d+(\.\d{0,2})?$/.test(s)) return NaN;
+    return Number(s);
+  }
+
+  // Cliente sem limite (0) numa venda a prazo: oferece cadastrar o primeiro limite antes de fechar.
+  // Esta pergunta nunca impede a venda: "Agora não" e qualquer falha ao gravar seguem para a venda;
+  // fechar a janela (Fechar, Esc ou toque fora) volta ao carrinho como estava, sem finalizar.
+  function openPrimeiroLimiteModal(cli) {
+    const cliId = cli.id;
+    let aberto = true; // vira false quando a janela fecha
+    let gravando = false;
+    const estiloBotao = 'min-height:48px;font-size:15px';
+
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Limite de crédito</div>
+          <div class="csub">${esc(cli.nome)}</div>
+        </div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <div id="plPergunta" style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:15px;font-weight:600;margin-bottom:4px">Este cliente ainda não tem limite de crédito. Quer cadastrar agora?</div>
+        <button type="button" class="btn bp bblock" id="plSim" style="${estiloBotao}">Sim</button>
+        <button type="button" class="btn bs bblock" id="plAgoraNao" style="${estiloBotao}">Agora não</button>
+        <div class="csub" style="text-align:center">"Agora não" finaliza a venda sem limite. "Fechar" volta ao pedido.</div>
+      </div>
+      <form id="plForm" style="display:none;flex-direction:column;gap:8px">
+        <div class="field">
+          <label for="plValor">Quanto este cliente pode comprar a prazo?</label>
+          <input class="inp" id="plValor" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" maxlength="14" placeholder="Ex.: 500,00" style="font-size:18px;min-height:48px" />
+          <span class="csub" id="plDica">Valor em R$, maior que zero.</span>
+        </div>
+        <button type="submit" class="btn bp bblock" id="plConfirmar" style="${estiloBotao}">Gravar limite e finalizar venda</button>
+        <button type="button" class="btn bs bblock" id="plAgoraNao2" style="${estiloBotao}">Agora não</button>
+      </form>
+    `);
+
+    // No celular a janela acompanha a área visível (mesmo ajuste da janela de quantidade),
+    // para o teclado numérico não cobrir o campo nem os botões.
+    const bg = $('#modalBg');
+    $('#modalBox').classList.add('mbox-qty');
+    bg.classList.add('mbg-qty');
+    let syncVv = null;
+    if (window.visualViewport) {
+      syncVv = () => {
+        bg.style.setProperty('--vv-h', `${Math.round(window.visualViewport.height)}px`);
+        bg.style.setProperty('--vv-top', `${Math.max(0, Math.round(window.visualViewport.offsetTop))}px`);
+      };
+      syncVv();
+      window.visualViewport.addEventListener('resize', syncVv);
+      window.visualViewport.addEventListener('scroll', syncVv);
+    }
+    modalCleanup = () => {
+      aberto = false;
+      if (syncVv) {
+        window.visualViewport.removeEventListener('resize', syncVv);
+        window.visualViewport.removeEventListener('scroll', syncVv);
+      }
+    };
+
+    const inp = $('#plValor');
+    const dica = $('#plDica');
+    const botoes = ['#plSim', '#plAgoraNao', '#plConfirmar', '#plAgoraNao2'].map((sel) => $(sel));
+
+    // Segue para a venda sem a pessoa precisar apertar "Finalizar" de novo
+    const seguirVenda = (notaLimite = '') => {
+      if (!aberto) return;
+      closeModal();
+      void fecharVenda({ limiteRespondido: true, notaLimite });
+    };
+    const lerValor = () => {
+      const valor = parseValorReais(inp.value);
+      if (!Number.isFinite(valor) || valor <= 0) return { erro: 'Digite um valor em R$ maior que zero.' };
+      if (valor > LIMITE_CREDITO_MAXIMO) return { erro: `O máximo é ${fmtMoney(LIMITE_CREDITO_MAXIMO)}.` };
+      return { valor };
+    };
+
+    $('#plSim').addEventListener('click', () => {
+      $('#plPergunta').style.display = 'none';
+      $('#plForm').style.display = 'flex';
+      inp.focus();
+    });
+    $('#plAgoraNao').addEventListener('click', () => seguirVenda());
+    $('#plAgoraNao2').addEventListener('click', () => seguirVenda());
+    inp.addEventListener('input', () => {
+      const r = lerValor();
+      dica.style.color = '';
+      dica.textContent = r.valor ? `Limite a cadastrar: ${fmtMoney(r.valor)}` : 'Valor em R$, maior que zero.';
+    });
+
+    $('#plForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (gravando) return;
+      const r = lerValor();
+      if (r.erro) {
+        dica.textContent = r.erro;
+        dica.style.color = 'var(--red)';
+        inp.focus();
+        return;
+      }
+      gravando = true;
+      botoes.forEach((b) => { b.disabled = true; });
+      inp.readOnly = true;
+      $('#plConfirmar').textContent = 'Gravando limite...';
+
+      let erro = null;
+      let gravado = r.valor;
+      try {
+        const resposta = await Promise.race([
+          sb.rpc('definir_primeiro_limite_cn', { p_cliente: cliId, p_limite: r.valor }),
+          new Promise((resolve) => setTimeout(() => resolve({ error: { message: 'tempo esgotado' } }), ESPERA_GRAVAR_LIMITE_MS)),
+        ]);
+        erro = resposta?.error || null;
+        if (!erro && Number(resposta?.data?.limite_credito) > 0) gravado = Number(resposta.data.limite_credito);
+      } catch (err) {
+        erro = err || { message: 'falha' };
+      }
+
+      if (!erro) {
+        // Cliente em memória já fica com o limite novo, para os avisos do PDV refletirem o valor
+        const emMemoria = S.clientes.find((c) => c.id === cliId);
+        if (emMemoria) emMemoria.limite_credito = gravado;
+        toast(`Limite de ${fmtMoney(gravado)} cadastrado.`);
+        if (aberto) seguirVenda(` Limite de ${fmtMoney(gravado)} cadastrado para o cliente.`);
+        else render(); // a pessoa fechou a janela enquanto gravava: fica no pedido, já com o limite
+        return;
+      }
+      console.error(erro);
+      // CN001 = o banco avisou que o cliente já tem limite (outra pessoa cadastrou um instante antes)
+      const jaTinha = erro.code === 'CN001' || /já tem limite/i.test(String(erro.message || ''));
+      const aviso = jaTinha
+        ? 'Este cliente já tem limite de crédito (cadastrado agora há pouco).'
+        : 'Não deu para gravar o limite agora.';
+      if (!aberto) return;
+      toast(`${aviso} A venda segue normalmente.`);
+      seguirVenda(jaTinha ? ` ${aviso}` : ' O limite do cliente não foi gravado.');
+    });
+
+    $('#plSim').focus();
+  }
+
+  // opcoes.limiteRespondido: a pergunta do primeiro limite já foi respondida nesta finalização.
+  // (O botão "Finalizar" chama esta função com o evento do clique, que não tem esse campo.)
+  async function fecharVenda(opcoes) {
     if (!S.pdvCart.length || S.pdvBusy || S.pdvSalvando || S.pdvPrecosCarregando) return;
     aplicarMinimosPagamentoPdv();
     if (!S.pdvForma) {
@@ -3058,6 +3211,12 @@
       const t0 = pdvTotals();
       const motivo = t0.vencidoBlocked ? `${textoVencido(t0.venc)}. ` : '';
       toast(isGestao() ? `${motivo}Toque em "Aprovar esta venda" antes de finalizar.` : `${motivo}Chame o gerente para liberar.`);
+      return;
+    }
+    // Venda a prazo para cliente ainda sem limite: pergunta se quer cadastrar (vale para venda nova e rascunho).
+    // A resposta chama fecharVenda de novo com limiteRespondido; fechar a janela deixa o carrinho como está.
+    if (S.pdvForma === 'A prazo' && cli && Number(cli.limite_credito || 0) === 0 && opcoes?.limiteRespondido !== true) {
+      openPrimeiroLimiteModal(cli);
       return;
     }
 
@@ -3095,7 +3254,7 @@
         : data?.pix_registrado
           ? ' Pix do dia e estoque atualizados.'
           : ' Estoque atualizado.';
-      toast(`Venda ${data.numero_pedido} fechada!${detalheToast}`);
+      toast(`Venda ${data.numero_pedido} fechada!${detalheToast}${typeof opcoes?.notaLimite === 'string' ? opcoes.notaLimite : ''}`);
       await loadAllData({ silencioso: true });
       if (data?.id) openReceiptModal(data.id);
     } catch (err) {
