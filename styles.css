@@ -1354,6 +1354,30 @@ table { border-collapse: collapse; }
   .adv-modal .inp { font-size: 16px; }
 }
 
+/* ---------- Viagem, gastos e manutenção (letra nunca abaixo de 13px) ---------- */
+.viagem-card, .viagem-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.viagem-card .chead { margin-bottom: 0; flex-wrap: wrap; }
+.viagem-card .csub, .viagem-form .csub, .viagem-card .klbl, .viagem-form .klbl { font-size: 13px; }
+.viagem-form .inp { width: 100%; min-width: 0; }
+.viagem-form [hidden] { display: none; }
+.viagem-sep { padding-top: 10px; border-top: 1px solid var(--bd); }
+.viagem-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--bd); font-size: 14px; }
+.viagem-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.viagem-check { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; }
+.viagem-check label { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; font-weight: 600; }
+.viagem-check input[type="checkbox"] { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--g); }
+.viagem-resultado { padding: 10px 14px; background: #FBF8F7; border: 1px solid var(--bd); border-radius: 12px; }
+.viagem-linha { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 14px; }
+.viagem-total { border-top: 1px solid var(--bd); margin-top: 4px; padding-top: 8px; font-size: 16px; font-weight: 700; }
+.viagem-alerta {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: 12px; font-size: 13.5px; overflow-wrap: anywhere;
+  background: #FFF7E6; border: 1px solid rgba(200, 155, 43, 0.45); color: #6B4B06;
+}
+.viagem-form .viagem-alerta { display: block; }
+.viagem-form .viagem-alerta[hidden] { display: none; }
+.viagem-alerta-vencida { background: var(--rbg); border-color: rgba(196, 18, 48, 0.4); color: #881337; }
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @page romaneio { size: A4 portrait; margin: 10mm; }

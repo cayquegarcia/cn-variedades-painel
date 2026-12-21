@@ -144,6 +144,10 @@
     rotaCliView: 'todos', // todos | inativos
     rotaInativosDias: 30, // 30 | 60 | 90 | 'nunca'
     rotaBusy: false,
+    viagensStatus: 'ok', // ok | inativo (SQL 16 não aplicado) | erro (falha ao carregar)
+    viagens: [],
+    viagemDespesas: [],
+    manutencoes: [],
     chequeBusca: '',
     chequeFiltro: '', // '' | 'Em caixa' | 'Repassado' | 'Compensado' | 'Devolvido'
     entradaFornId: '',
@@ -551,6 +555,9 @@
         ultCompraRes,
         creditosRes,
         creditoMovRes,
+        viagensRes,
+        despViagemRes,
+        manutRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -577,6 +584,9 @@
         isGestao() ? sb.rpc('ultima_compra_clientes_cn') : {},
         isGestao() ? sb.from('creditos_clientes').select('*').eq('cliente_id', TENANT_ID).gt('saldo', 0).limit(1000) : {},
         isGestao() ? sb.from('credito_cliente_movimentos').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(500) : {},
+        isGestao() ? sb.from('viagens_cn').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(300) : {},
+        isGestao() ? sb.from('viagem_despesas_cn').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(1000) : {},
+        isGestao() ? sb.from('manutencoes_cn').select('*').eq('cliente_id', TENANT_ID).order('data', { ascending: false }).limit(300) : {},
       ]);
 
       if (!atual()) return;
@@ -614,6 +624,7 @@
       // Tabelas novas da CN-1: se a migração ainda não existir no banco, segue sem crédito
       S.creditosClientes = creditosRes?.error ? [] : creditosRes?.data || [];
       S.creditoMovimentos = creditoMovRes?.error ? [] : creditoMovRes?.data || [];
+      aplicarCargaViagens([viagensRes, despViagemRes, manutRes]);
       const ultMap = {};
       for (const row of ultCompraRes?.data || []) {
         if (row.cliente_ref_id) ultMap[row.cliente_ref_id] = row;
@@ -7497,6 +7508,545 @@
     return `Olá ${clienteNome}! Tudo bem? Faz um tempinho que não nos falamos por aqui${tempoTxt}. O caminhão da CN Variedades vai passar na ${rota.nome} (${paradas}) ${dataTxt} e estamos com novidades no catálogo. Posso te mandar as novidades ou separar algum item para ir nessa carga?`;
   }
 
+  // ---------- Viagem: ficha, despesas, resultado e manutenção do caminhão ----------
+  const CHECKLIST_VIAGEM = [['pneus', 'Pneus'], ['oleo', 'Óleo'], ['agua', 'Água'], ['freios', 'Freios'], ['luzes', 'Luzes'], ['documentos', 'Documentos']];
+  const CATEGORIAS_DESPESA = { combustivel: 'Combustível', pedagio: 'Pedágio', diaria: 'Diária', alimentacao: 'Alimentação', outros: 'Outros' };
+  const AVISO_VIAGENS_INATIVO = 'O controle de viagens ainda não foi ativado no sistema. Avise o suporte.';
+  const REVISAO_PERTO_DIAS = 15;
+  const REVISAO_PERTO_KM = 500;
+
+  function tabelaInexistente(err) {
+    return Boolean(err) && (['42P01', 'PGRST205'].includes(err.code) || /does not exist|could not find the table/i.test(err.message || ''));
+  }
+
+  function aplicarCargaViagens(respostas) {
+    const erros = respostas.map((r) => r?.error).filter(Boolean);
+    if (erros.some(tabelaInexistente)) {
+      S.viagensStatus = 'inativo';
+      S.viagens = []; S.viagemDespesas = []; S.manutencoes = [];
+      return;
+    }
+    if (erros.length) {
+      S.viagensStatus = 'erro';
+      return;
+    }
+    S.viagensStatus = 'ok';
+    [S.viagens, S.viagemDespesas, S.manutencoes] = respostas.map((r) => r?.data || []);
+  }
+
+  const viagemAberta = (rotaId) => S.viagens.find((v) => v.rota_id === rotaId && v.status === 'aberta') || null;
+  const despesasDaViagem = (viagemId) => S.viagemDespesas.filter((d) => d.viagem_id === viagemId)
+    .sort((a, b) => String(a.data).localeCompare(String(b.data)));
+  const numeroOuNulo = (v) => (String(v ?? '').trim() === '' ? null : Number(v));
+  const fmtDec = (n) => Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+
+  // Nomes já usados (sem repetir por acento ou maiúscula), do mais recente para o mais antigo
+  function nomesUsados(lista) {
+    const vistos = new Map();
+    for (const nome of lista) {
+      const limpo = String(nome || '').trim();
+      if (limpo && !vistos.has(foldText(limpo))) vistos.set(foldText(limpo), limpo);
+    }
+    return [...vistos.values()];
+  }
+  const motoristasUsados = () => nomesUsados(S.viagens.map((v) => v.motorista));
+  const caminhoesUsados = () => nomesUsados([...S.viagens.map((v) => v.caminhao), ...S.manutencoes.map((m) => m.caminhao)]);
+  const datalist = (id, nomes) => `<datalist id="${id}">${nomes.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`;
+
+  // Km por litro só quando há km de saída e volta e TODO abastecimento tem litros
+  function consumoViagem(kmSaida, kmRetorno, despesas) {
+    const comb = despesas.filter((d) => d.categoria === 'combustivel');
+    const litros = comb.reduce((s, d) => s + Number(d.litros || 0), 0);
+    const kmRodados = kmSaida != null && kmRetorno != null && Number(kmRetorno) >= Number(kmSaida) ? Number(kmRetorno) - Number(kmSaida) : null;
+    const completo = comb.length > 0 && comb.every((d) => Number(d.litros) > 0);
+    return { litros, km_rodados: kmRodados, km_por_litro: completo && kmRodados > 0 ? Math.round((kmRodados / litros) * 100) / 100 : null };
+  }
+
+  // Vendas da carga (mesmo ciclo da rota) menos custo da mercadoria menos despesas
+  function calcResultadoViagem(rota, viagem) {
+    const m = calcRotaMetrics(rota);
+    const vendas = m.vendasCiclo.filter((v) => v.status !== 'Orcamento');
+    const produtos = new Map(S.produtos.map((p) => [p.id, p]));
+    const semCusto = new Set();
+    let custo = 0;
+    let vendasSemItens = 0;
+    for (const v of vendas) {
+      const itens = S.vendaItensByVenda[v.id] || [];
+      if (!itens.length && Number(v.total) > 0) vendasSemItens += 1;
+      for (const it of itens) {
+        const c = Number(produtos.get(it.produto_id)?.custo || 0);
+        if (c > 0) custo += c * Number(it.qtd || 0);
+        else semCusto.add(it.produto_id || it.produto_codigo || it.produto_nome);
+      }
+    }
+    // A carga guarda só as 500 vendas mais recentes: ciclo mais antigo que isso fica incompleto
+    const inicio = rota.ultimo_ciclo_em ? new Date(rota.ultimo_ciclo_em).getTime() : Date.now() - 14 * 86400 * 1000;
+    const maisAntiga = S.vendas[S.vendas.length - 1];
+    const vendasIncompletas = S.vendas.length >= 500 && new Date(maisAntiga.fechada_em || maisAntiga.criado_em).getTime() > inicio;
+    const despesas = despesasDaViagem(viagem.id);
+    const centavo = (n) => Math.round(n * 100) / 100;
+    const extrasTotal = m.extras.reduce((s, e) => s + Number(e.valor || 0), 0);
+    return {
+      versao: 1,
+      calculado_em: new Date().toISOString(),
+      vendas_total: centavo(vendas.reduce((s, v) => s + Number(v.total || 0), 0) + extrasTotal),
+      vendas_qtd: vendas.length,
+      extras_total: centavo(extrasTotal),
+      extras_qtd: m.extras.length,
+      rascunhos_fora: m.rascunhosCiclo.length,
+      custo_mercadoria: centavo(custo),
+      custo_completo: !semCusto.size && !vendasSemItens && !m.extras.length && !vendasIncompletas,
+      produtos_sem_custo: semCusto.size,
+      vendas_sem_itens: vendasSemItens,
+      vendas_incompletas: vendasIncompletas,
+      despesas_total: centavo(despesas.reduce((s, d) => s + Number(d.valor || 0), 0)),
+      despesas: despesas.map((d) => ({ categoria: d.categoria, valor: Number(d.valor), data: d.data, litros: d.litros == null ? null : Number(d.litros), observacao: d.observacao || '' })),
+    };
+  }
+
+  // Lucro só aparece com todo o custo cadastrado (e só para o dono, como o custo dos produtos)
+  function resultadoViagem(r) {
+    const lucro = r.custo_completo && isDono();
+    const valor = Number(r.vendas_total) - Number(r.despesas_total) - (lucro ? Number(r.custo_mercadoria) : 0);
+    return { rotulo: lucro ? 'Lucro da viagem' : 'Vendas menos gastos', valor, lucro };
+  }
+
+  function faltasDoCusto(r) {
+    const f = [];
+    if (r.produtos_sem_custo) f.push(`${r.produtos_sem_custo} ${r.produtos_sem_custo === 1 ? 'produto sem custo cadastrado' : 'produtos sem custo cadastrado'}`);
+    if (r.extras_qtd) f.push(`${r.extras_qtd} ${r.extras_qtd === 1 ? 'pedido manual sem produtos' : 'pedidos manuais sem produtos'}`);
+    if (r.vendas_sem_itens) f.push(`${r.vendas_sem_itens} ${r.vendas_sem_itens === 1 ? 'venda sem a lista de produtos' : 'vendas sem a lista de produtos'}`);
+    if (r.vendas_incompletas) f.push('ciclo antigo demais: pode haver venda fora da conta');
+    return f.join(', ');
+  }
+
+  // fmt: fmtMoney nas janelas; valorFinanceiro na tela (respeita "Mostrar valores")
+  function resultadoHtml(r, fmt) {
+    const res = resultadoViagem(r);
+    const linha = (rotulo, valor) => `<div class="viagem-linha"><span>${rotulo}</span><strong>${valor}</strong></div>`;
+    return `
+      <div class="viagem-resultado">
+        ${linha(`Vendas da carga (${r.vendas_qtd + r.extras_qtd})`, fmt(r.vendas_total))}
+        ${res.lucro ? linha('Custo da mercadoria', `− ${fmt(r.custo_mercadoria)}`) : ''}
+        ${linha('Gastos da viagem', `− ${fmt(r.despesas_total)}`)}
+        <div class="viagem-linha viagem-total"><span>${res.rotulo}</span><strong style="color:${res.valor < 0 ? 'var(--red)' : 'var(--g)'}">${fmt(res.valor)}</strong></div>
+      </div>
+      ${!r.custo_completo ? `<div class="viagem-alerta"><strong>Falta o custo da mercadoria.</strong> Este número não é lucro: o custo dos produtos não foi descontado (${esc(faltasDoCusto(r))}).</div>`
+        : !res.lucro ? '<div class="csub">O custo da mercadoria não está descontado aqui. O lucro aparece só para o dono.</div>' : ''}
+      ${r.rascunhos_fora ? `<div class="csub">${r.rascunhos_fora} ${r.rascunhos_fora === 1 ? 'rascunho não entrou' : 'rascunhos não entraram'} na conta (ainda não virou venda).</div>` : ''}`;
+  }
+
+  // Km mais recente do caminhão: última viagem com km, ou a manutenção se for maior
+  function kmAtualCaminhao(nome) {
+    const chave = foldText(String(nome || '').trim());
+    const mesmo = (x) => foldText(String(x.caminhao || '').trim()) === chave;
+    const viagem = S.viagens.filter((v) => mesmo(v) && (v.km_retorno ?? v.km_saida) != null)
+      .sort((a, b) => String(b.data_retorno || b.data_saida || '').localeCompare(String(a.data_retorno || a.data_saida || '')))[0];
+    const km = [viagem ? viagem.km_retorno ?? viagem.km_saida : null, ...S.manutencoes.filter(mesmo).map((m) => m.km)].filter((n) => n != null);
+    return km.length ? Math.max(...km.map(Number)) : null;
+  }
+
+  function avisosRevisao() {
+    const hoje = addDaysIso(0);
+    const limite = addDaysIso(REVISAO_PERTO_DIAS);
+    return S.manutencoes.filter((m) => !m.revisao_feita && (m.proxima_data || m.proxima_km != null)).map((m) => {
+      const km = kmAtualCaminhao(m.caminhao);
+      const temKm = m.proxima_km != null && km != null;
+      const vencida = (m.proxima_data && m.proxima_data <= hoje) || (temKm && km >= m.proxima_km);
+      const perto = (m.proxima_data && m.proxima_data <= limite) || (temKm && km >= m.proxima_km - REVISAO_PERTO_KM);
+      return vencida || perto ? { m, km, vencida: Boolean(vencida) } : null;
+    }).filter(Boolean).sort((a, b) => Number(b.vencida) - Number(a.vencida));
+  }
+
+  function textoProxima(m) {
+    return [m.proxima_data ? `em ${fmtDateBr(m.proxima_data)}` : '', m.proxima_km != null ? `aos ${fmtInt(m.proxima_km)} km` : ''].filter(Boolean).join(' ou ');
+  }
+
+  function renderAvisosRevisao() {
+    if (S.viagensStatus !== 'ok') return '';
+    return avisosRevisao().map(({ m, km, vencida }) => `
+      <div class="viagem-alerta ${vencida ? 'viagem-alerta-vencida' : ''}">
+        <div><strong>${vencida ? 'Revisão vencida' : 'Revisão chegando'} · ${esc(m.caminhao)}</strong><br>
+          ${esc(m.descricao)}: ${textoProxima(m)}${km != null && m.proxima_km != null ? ` (km atual: ${fmtInt(km)})` : ''}</div>
+        <button type="button" class="btn bs bsm" data-manut-feita="${esc(m.id)}">Já foi feita</button>
+      </div>`).join('');
+  }
+
+  function renderViagemRota(rota) {
+    if (S.viagensStatus !== 'ok') {
+      return `<div class="card viagem-card"><div class="ctitle">Ficha da viagem</div>
+        <div class="csub">${S.viagensStatus === 'inativo' ? AVISO_VIAGENS_INATIVO : 'Não foi possível carregar as viagens agora. Toque em Atualizar.'}</div></div>`;
+    }
+    const v = viagemAberta(rota.id);
+    const despesas = v ? despesasDaViagem(v.id) : [];
+    const total = despesas.reduce((s, d) => s + Number(d.valor || 0), 0);
+    const consumo = v ? consumoViagem(v.km_saida, v.km_retorno, despesas) : null;
+    const pendentes = v ? CHECKLIST_VIAGEM.filter(([k]) => !v.checklist?.[k]?.ok).map(([, n]) => n) : [];
+    const historico = S.viagens.filter((x) => x.rota_id === rota.id && x.status === 'encerrada')
+      .sort((a, b) => String(b.encerrada_em).localeCompare(String(a.encerrada_em)));
+    return `
+      <div class="card viagem-card">
+        <div class="chead">
+          <div>
+            <div class="ctitle">Viagem atual</div>
+            <div class="csub">${v
+              ? `Motorista: <strong>${esc(v.motorista || 'não informado')}</strong> · ${esc(v.caminhao || 'caminhão não informado')}`
+              : 'Nenhuma viagem aberta. A ficha é pedida na saída do caminhão.'}</div>
+          </div>
+          <button type="button" class="btn bs bsm" id="btnViagemFicha">${v ? 'Editar ficha' : 'Abrir ficha da viagem'}</button>
+        </div>
+        ${v ? `
+          <div class="csub">Saída: ${fmtDateBr(v.data_saida)}${v.km_saida != null ? ` · ${fmtInt(v.km_saida)} km` : ''}<br>Volta: ${fmtDateBr(v.data_retorno)}${v.km_retorno != null ? ` · ${fmtInt(v.km_retorno)} km` : ''}</div>
+          ${pendentes.length ? `<div class="viagem-alerta">Itens sem conferir: ${esc(pendentes.join(', '))}.</div>` : '<div class="csub">Checklist completo.</div>'}
+          <div class="chead">
+            <div class="ctitle">Gastos: ${fmtMoney(total)}</div>
+            <button type="button" class="btn bp bsm" id="btnViagemDespesa">+ Lançar gasto</button>
+          </div>
+          ${despesas.map((d) => `
+            <div class="viagem-item">
+              <div class="viagem-info"><strong>${esc(CATEGORIAS_DESPESA[d.categoria] || d.categoria)}</strong>
+                <div class="csub">${fmtDateBr(d.data)}${d.litros ? ` · ${fmtDec(d.litros)} litros` : ''}${d.observacao ? ` · ${esc(d.observacao)}` : ''}</div></div>
+              <strong>${fmtMoney(d.valor)}</strong>
+              <button type="button" class="btn bs bsm" data-despesa-del="${esc(d.id)}" aria-label="Apagar gasto">×</button>
+            </div>`).join('') || '<div class="csub">Nenhum gasto lançado ainda.</div>'}
+          ${consumo.km_por_litro != null ? `<div class="csub">Consumo aproximado: <strong>${fmtDec(consumo.km_por_litro)} km por litro</strong></div>` : ''}
+        ` : ''}
+        <div class="ctitle viagem-sep">Viagens encerradas (${historico.length})</div>
+        ${historico.map((h) => {
+          const res = resultadoViagem(h.resumo);
+          return `
+            <div class="viagem-item">
+              <div class="viagem-info"><strong>${fmtDateBr(h.data_retorno)} · ${esc(h.motorista || 'sem motorista')}</strong>
+                <div class="csub">${res.rotulo}: <strong>${valorFinanceiro(res.valor)}</strong>${!h.resumo.custo_completo ? ' · falta o custo da mercadoria' : ''}</div></div>
+              <button type="button" class="btn bs bsm" data-viagem-ver="${esc(h.id)}">Ver</button>
+            </div>`;
+        }).join('') || '<div class="csub">Nenhuma viagem encerrada nesta rota ainda.</div>'}
+      </div>`;
+  }
+
+  function renderManutencao() {
+    if (S.viagensStatus !== 'ok') return '';
+    return `
+      <div class="card viagem-card">
+        <div class="chead">
+          <div>
+            <div class="ctitle">Manutenção do caminhão</div>
+            <div class="csub">O que foi feito e quando é a próxima revisão</div>
+          </div>
+          <button type="button" class="btn bp bsm" id="btnManutNova">+ Registrar manutenção</button>
+        </div>
+        ${S.manutencoes.slice(0, 20).map((m) => `
+          <div class="viagem-item">
+            <div class="viagem-info"><strong>${esc(m.descricao)}</strong>
+              <div class="csub">${esc(m.caminhao)} · ${fmtDateBr(m.data)}${m.km != null ? ` · ${fmtInt(m.km)} km` : ''}${Number(m.custo) > 0 ? ` · ${fmtMoney(m.custo)}` : ''}</div>
+              ${m.observacao ? `<div class="csub">${esc(m.observacao)}</div>` : ''}
+              ${m.proxima_data || m.proxima_km != null ? `<div class="csub">Próxima ${textoProxima(m)}${m.revisao_feita ? ' (já feita)' : ''}</div>` : ''}</div>
+            <button type="button" class="btn bs bsm" data-manut-del="${esc(m.id)}" aria-label="Apagar manutenção">×</button>
+          </div>`).join('') || '<div class="csub">Nenhuma manutenção registrada ainda.</div>'}
+      </div>`;
+  }
+
+  const cabecalhoModal = (titulo, sub) => `
+    <div class="chead">
+      <div><div class="ctitle">${titulo}</div><div class="csub">${sub}</div></div>
+      <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+    </div>`;
+
+  // Envia um formulário de viagem sem permitir toque duplo; erro fica na tela para tentar de novo
+  function ligarFormViagem(seletor, enviar) {
+    const form = $(seletor);
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector('[type="submit"]');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await enviar();
+      } catch (err) {
+        console.error(err);
+        toast(tabelaInexistente(err) ? AVISO_VIAGENS_INATIVO : `Não foi possível salvar: ${err.message}`);
+      }
+      btn.disabled = false;
+    });
+  }
+
+  async function marcarRotaEmRota(rota) {
+    const { error } = await sb.from('rotas').update({ status_caminhao: 'em_rota', atualizado_em: new Date().toISOString() }).eq('id', rota.id);
+    if (error) throw error;
+  }
+
+  // saida: confirmação de saída do caminhão. depois: o que abrir após salvar.
+  function openViagemFichaModal(rota, { saida = false, depois = null } = {}) {
+    const v = viagemAberta(rota.id);
+    const caminhao = v?.caminhao || caminhoesUsados()[0] || '';
+    openModal(`
+      ${cabecalhoModal(saida ? `Saída do caminhão · ${esc(rota.nome)}` : `Ficha da viagem · ${esc(rota.nome)}`, depois ? 'Preencha a ficha antes de encerrar a viagem' : 'Motorista, caminhão e conferência')}
+      <form id="frmViagemFicha" class="viagem-form">
+        <div class="field"><label for="vfMotorista">Motorista *</label>
+          <input class="inp" id="vfMotorista" required maxlength="80" list="dlMotoristas" autocomplete="off" value="${esc(v?.motorista || '')}" />${datalist('dlMotoristas', motoristasUsados())}</div>
+        <div class="field"><label for="vfCaminhao">Caminhão (nome ou placa) *</label>
+          <input class="inp" id="vfCaminhao" required maxlength="60" list="dlCaminhoes" autocomplete="off" value="${esc(caminhao)}" />${datalist('dlCaminhoes', caminhoesUsados())}</div>
+        <div class="fgrid2">
+          <div class="field"><label for="vfDataSaida">Data de saída</label><input class="inp" id="vfDataSaida" type="date" value="${esc(v?.data_saida || (saida ? addDaysIso(0) : ''))}" /></div>
+          <div class="field"><label for="vfKmSaida">Km na saída</label><input class="inp" id="vfKmSaida" type="number" inputmode="numeric" min="0" step="1" value="${esc(v?.km_saida ?? '')}" /></div>
+          ${saida ? '' : `
+          <div class="field"><label for="vfDataRetorno">Data da volta</label><input class="inp" id="vfDataRetorno" type="date" value="${esc(v?.data_retorno || '')}" /></div>
+          <div class="field"><label for="vfKmRetorno">Km na volta</label><input class="inp" id="vfKmRetorno" type="number" inputmode="numeric" min="0" step="1" value="${esc(v?.km_retorno ?? '')}" /></div>`}
+        </div>
+        <div class="klbl">Conferência antes de sair (marque o que está em ordem)</div>
+        ${CHECKLIST_VIAGEM.map(([k, nome]) => `
+          <div class="viagem-check">
+            <label><input type="checkbox" id="vfOk_${k}" ${v?.checklist?.[k]?.ok ? 'checked' : ''} /> ${nome}</label>
+            <input class="inp inp-sm" id="vfNota_${k}" maxlength="120" placeholder="Observação (opcional)" aria-label="Observação sobre ${nome}" value="${esc(v?.checklist?.[k]?.nota || '')}" />
+          </div>`).join('')}
+        <div class="viagem-alerta" id="vfAviso" role="alert" hidden></div>
+        <button type="submit" class="btn bp bblock">${saida ? 'Confirmar saída' : 'Salvar ficha'}</button>
+      </form>`);
+    let avisado = false;
+    const botao = $('#frmViagemFicha [type="submit"]');
+    CHECKLIST_VIAGEM.forEach(([k]) => $(`#vfOk_${k}`).addEventListener('change', () => {
+      avisado = false;
+      $('#vfAviso').hidden = true;
+      botao.textContent = saida ? 'Confirmar saída' : 'Salvar ficha';
+    }));
+    ligarFormViagem('#frmViagemFicha', async () => {
+      const faltam = CHECKLIST_VIAGEM.filter(([k]) => !$(`#vfOk_${k}`).checked).map(([, n]) => n);
+      // Item sem marcar só avisa: o segundo toque confirma a saída
+      if (saida && faltam.length && !avisado) {
+        avisado = true;
+        $('#vfAviso').textContent = `Atenção: sem conferir ${faltam.join(', ')}. Se quiser sair mesmo assim, toque de novo.`;
+        $('#vfAviso').hidden = false;
+        botao.textContent = 'Sair mesmo assim';
+        return;
+      }
+      const dados = {
+        motorista: $('#vfMotorista').value.trim(),
+        caminhao: $('#vfCaminhao').value.trim(),
+        data_saida: $('#vfDataSaida').value || null,
+        km_saida: numeroOuNulo($('#vfKmSaida').value),
+        checklist: Object.fromEntries(CHECKLIST_VIAGEM.map(([k]) => [k, { ok: $(`#vfOk_${k}`).checked, nota: $(`#vfNota_${k}`).value.trim() }])),
+        atualizado_em: new Date().toISOString(),
+      };
+      if (!saida) {
+        dados.data_retorno = $('#vfDataRetorno').value || null;
+        dados.km_retorno = numeroOuNulo($('#vfKmRetorno').value);
+      }
+      if (!dados.motorista || !dados.caminhao) { toast('Informe o motorista e o caminhão.'); return; }
+      const volta = saida ? v?.km_retorno : dados.km_retorno;
+      const dataVolta = saida ? v?.data_retorno : dados.data_retorno;
+      if (dados.km_saida != null && volta != null && volta < dados.km_saida) { toast('O km da volta não pode ser menor que o da saída.'); return; }
+      if (dados.data_saida && dataVolta && dataVolta < dados.data_saida) { toast('A data da volta não pode ser antes da saída.'); return; }
+      const res = v
+        ? await sb.from('viagens_cn').update(dados).eq('id', v.id).eq('status', 'aberta').select('id')
+        : await sb.from('viagens_cn').insert({ ...dados, cliente_id: TENANT_ID, rota_id: rota.id, rota_nome: rota.nome }).select('id');
+      if (res.error) throw res.error;
+      if (!res.data?.length) throw new Error('A viagem já foi encerrada em outro aparelho.');
+      if (saida) await marcarRotaEmRota(rota);
+      closeModal();
+      toast(saida ? 'Caminhão em rota! Agora você pode avisar os clientes.' : 'Ficha da viagem salva.');
+      await loadAllData({ silencioso: true });
+      if (depois) depois();
+    });
+  }
+
+  async function confirmarSaidaCaminhao(rota) {
+    if (S.viagensStatus === 'ok') { openViagemFichaModal(rota, { saida: true }); return; }
+    if (S.viagensStatus === 'erro') { toast('Não foi possível carregar as viagens. Toque em Atualizar e tente de novo.'); return; }
+    try {
+      await marcarRotaEmRota(rota);
+      toast(`Caminhão marcado como em rota. ${AVISO_VIAGENS_INATIVO}`);
+      await loadAllData({ silencioso: true });
+    } catch (err) {
+      toast(`Erro: ${err.message}`);
+    }
+  }
+
+  function openViagemDespesaModal(viagem) {
+    openModal(`
+      ${cabecalhoModal('Lançar gasto da viagem', esc(viagem.rota_nome))}
+      <form id="frmViagemDespesa" class="viagem-form">
+        <div class="field"><label for="vdCat">Tipo</label>
+          <select class="inp" id="vdCat">${Object.entries(CATEGORIAS_DESPESA).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></div>
+        <div class="fgrid2">
+          <div class="field"><label for="vdValor">Valor (R$) *</label><input class="inp" id="vdValor" required inputmode="decimal" placeholder="0,00" /></div>
+          <div class="field"><label for="vdData">Data *</label><input class="inp" id="vdData" type="date" required value="${addDaysIso(0)}" /></div>
+        </div>
+        <div class="field" id="vdLitrosBox"><label for="vdLitros">Litros (para calcular o km por litro)</label><input class="inp" id="vdLitros" inputmode="decimal" placeholder="Ex: 80,5" /></div>
+        <div class="field"><label for="vdObs">Observação</label><input class="inp" id="vdObs" maxlength="200" /></div>
+        <button type="submit" class="btn bp bblock">Salvar gasto</button>
+      </form>`);
+    $('#vdCat').addEventListener('change', (e) => { $('#vdLitrosBox').hidden = e.target.value !== 'combustivel'; });
+    ligarFormViagem('#frmViagemDespesa', async () => {
+      const categoria = $('#vdCat').value;
+      const valor = parseValorReais($('#vdValor').value);
+      const litrosTxt = categoria === 'combustivel' ? $('#vdLitros').value.trim() : '';
+      const litros = litrosTxt ? parseValorReais(litrosTxt) : null;
+      if (!(valor > 0)) { toast('Informe um valor maior que zero.'); return; }
+      if (litrosTxt && !(litros > 0)) { toast('Confira os litros.'); return; }
+      const { error } = await sb.from('viagem_despesas_cn').insert({
+        cliente_id: TENANT_ID, viagem_id: viagem.id, categoria, valor, litros, data: $('#vdData').value, observacao: $('#vdObs').value.trim(),
+      });
+      if (error) throw error;
+      closeModal();
+      toast('Gasto lançado.');
+      await loadAllData({ silencioso: true });
+    });
+  }
+
+  async function encerrarViagem(rota) {
+    if (S.viagensStatus === 'inativo') {
+      // Sem o SQL das viagens: encerra o ciclo como antes, sem guardar ficha
+      const { error } = await sb.from('rotas').update({
+        status_caminhao: 'acumulando',
+        ultimo_ciclo_em: new Date().toISOString(),
+        avisos_enviados: {},
+        pedidos_extras: [],
+        atualizado_em: new Date().toISOString(),
+      }).eq('id', rota.id);
+      if (error) toast(`Erro: ${error.message}`);
+      else {
+        toast(`Novo ciclo da rota iniciado. ${AVISO_VIAGENS_INATIVO}`);
+        await loadAllData({ silencioso: true });
+      }
+      return;
+    }
+    // Recarrega antes da conta, para não fechar com vendas ou gastos desatualizados
+    const antes = ultimaCargaOk;
+    await loadAllData({ silencioso: true });
+    if (ultimaCargaOk === antes || S.viagensStatus !== 'ok') { toast('Não foi possível atualizar os dados. Tente de novo.'); return; }
+    const r = S.rotas.find((x) => x.id === rota.id);
+    if (!r || r.status_caminhao !== 'em_rota') { toast('Esta viagem já foi encerrada.'); return; }
+    openViagemEncerrarModal(r);
+  }
+
+  function openViagemEncerrarModal(rota) {
+    const v = viagemAberta(rota.id);
+    if (!v) { openViagemFichaModal(rota, { depois: () => encerrarViagem(rota) }); return; }
+    const resumo = calcResultadoViagem(rota, v);
+    openModal(`
+      ${cabecalhoModal(`Encerrar viagem · ${esc(rota.nome)}`, `${esc(v.motorista)} · ${esc(v.caminhao)}`)}
+      <form id="frmViagemEncerrar" class="viagem-form">
+        <div class="fgrid2">
+          <div class="field"><label for="veData">Data da volta *</label><input class="inp" id="veData" type="date" required min="${esc(v.data_saida || '')}" value="${esc(v.data_retorno || addDaysIso(0))}" /></div>
+          <div class="field"><label for="veKm">Km na volta</label><input class="inp" id="veKm" type="number" inputmode="numeric" step="1" min="${Number(v.km_saida || 0)}" value="${esc(v.km_retorno ?? '')}" /></div>
+        </div>
+        ${resultadoHtml(resumo, fmtMoney)}
+        <div class="csub">Depois de encerrar, os números e os gastos desta viagem não mudam mais.</div>
+        <button type="submit" class="btn bp bblock">Encerrar viagem</button>
+      </form>`);
+    ligarFormViagem('#frmViagemEncerrar', async () => {
+      const dataVolta = $('#veData').value;
+      const kmVolta = numeroOuNulo($('#veKm').value);
+      const { error } = await sb.rpc('encerrar_viagem_cn', {
+        p_viagem: v.id,
+        p_data_retorno: dataVolta,
+        p_km_retorno: kmVolta,
+        p_resumo: {
+          ...resumo,
+          rota_nome: rota.nome, motorista: v.motorista, caminhao: v.caminhao, checklist: v.checklist,
+          data_saida: v.data_saida, data_retorno: dataVolta, km_saida: v.km_saida, km_retorno: kmVolta,
+          ...consumoViagem(v.km_saida, kmVolta, resumo.despesas),
+        },
+      });
+      if (error) throw error;
+      closeModal();
+      toast('Viagem encerrada! Novo ciclo da rota iniciado.');
+      await loadAllData({ silencioso: true });
+    });
+  }
+
+  function openViagemVerModal(v) {
+    const r = v.resumo;
+    openModal(`
+      ${cabecalhoModal(`Viagem · ${esc(r.rota_nome || v.rota_nome)}`, `${esc(r.motorista || 'sem motorista')} · ${esc(r.caminhao || '')}`)}
+      <div class="viagem-form">
+        <div class="csub">Saída: ${fmtDateBr(r.data_saida)}${r.km_saida != null ? ` · ${fmtInt(r.km_saida)} km` : ''}<br>Volta: ${fmtDateBr(r.data_retorno)}${r.km_retorno != null ? ` · ${fmtInt(r.km_retorno)} km` : ''}
+          ${r.km_rodados != null ? `<br>Rodados: ${fmtInt(r.km_rodados)} km` : ''}${r.km_por_litro != null ? ` · ${fmtDec(r.km_por_litro)} km por litro` : ''}</div>
+        ${resultadoHtml(r, fmtMoney)}
+        <div class="klbl">Gastos</div>
+        ${(r.despesas || []).map((d) => `
+          <div class="viagem-item">
+            <div class="viagem-info"><strong>${esc(CATEGORIAS_DESPESA[d.categoria] || d.categoria)}</strong>
+              <div class="csub">${fmtDateBr(d.data)}${d.litros ? ` · ${fmtDec(d.litros)} litros` : ''}${d.observacao ? ` · ${esc(d.observacao)}` : ''}</div></div>
+            <strong>${fmtMoney(d.valor)}</strong>
+          </div>`).join('') || '<div class="csub">Nenhum gasto lançado.</div>'}
+        <div class="klbl">Conferência na saída</div>
+        <div class="csub">${CHECKLIST_VIAGEM.map(([k, n]) => `${n}: ${r.checklist?.[k]?.ok ? 'em ordem' : '<strong>sem conferir</strong>'}${r.checklist?.[k]?.nota ? ` (${esc(r.checklist[k].nota)})` : ''}`).join('<br>')}</div>
+      </div>`);
+  }
+
+  function openManutencaoModal() {
+    const caminhao = caminhoesUsados()[0] || '';
+    openModal(`
+      ${cabecalhoModal('Registrar manutenção', 'O que foi feito no caminhão')}
+      <form id="frmManut" class="viagem-form">
+        <div class="field"><label for="mnCam">Caminhão (nome ou placa) *</label>
+          <input class="inp" id="mnCam" required maxlength="60" list="dlCaminhoes" autocomplete="off" value="${esc(caminhao)}" />${datalist('dlCaminhoes', caminhoesUsados())}</div>
+        <div class="field"><label for="mnDesc">O que foi feito *</label><input class="inp" id="mnDesc" required maxlength="200" placeholder="Ex: troca de óleo" /></div>
+        <div class="fgrid2">
+          <div class="field"><label for="mnData">Data *</label><input class="inp" id="mnData" type="date" required value="${addDaysIso(0)}" /></div>
+          <div class="field"><label for="mnKm">Km</label><input class="inp" id="mnKm" type="number" inputmode="numeric" min="0" step="1" /></div>
+        </div>
+        <div class="field"><label for="mnCusto">Custo (R$)</label><input class="inp" id="mnCusto" inputmode="decimal" placeholder="0,00" /></div>
+        <div class="field"><label for="mnObs">Observação</label><input class="inp" id="mnObs" maxlength="300" /></div>
+        <div class="klbl">Próxima revisão (data, km ou os dois)</div>
+        <div class="fgrid2">
+          <div class="field"><label for="mnProxData">Na data</label><input class="inp" id="mnProxData" type="date" /></div>
+          <div class="field"><label for="mnProxKm">No km</label><input class="inp" id="mnProxKm" type="number" inputmode="numeric" min="0" step="1" /></div>
+        </div>
+        <button type="submit" class="btn bp bblock">Salvar manutenção</button>
+      </form>`);
+    ligarFormViagem('#frmManut', async () => {
+      const custoTxt = $('#mnCusto').value.trim();
+      const custo = custoTxt ? parseValorReais(custoTxt) : 0;
+      const nome = $('#mnCam').value.trim();
+      const descricao = $('#mnDesc').value.trim();
+      if (!nome || !descricao) { toast('Informe o caminhão e o que foi feito.'); return; }
+      if (!(custo >= 0)) { toast('Confira o custo.'); return; }
+      const { error } = await sb.from('manutencoes_cn').insert({
+        cliente_id: TENANT_ID, caminhao: nome, descricao, custo,
+        data: $('#mnData').value, km: numeroOuNulo($('#mnKm').value), observacao: $('#mnObs').value.trim(),
+        proxima_data: $('#mnProxData').value || null, proxima_km: numeroOuNulo($('#mnProxKm').value),
+      });
+      if (error) throw error;
+      closeModal();
+      toast('Manutenção registrada.');
+      await loadAllData({ silencioso: true });
+    });
+  }
+
+  function bindViagemEvents(rotaSelAtual) {
+    $('#btnViagemFicha')?.addEventListener('click', () => {
+      const r = rotaSelAtual();
+      if (r) openViagemFichaModal(r);
+    });
+    $('#btnViagemDespesa')?.addEventListener('click', () => {
+      const v = viagemAberta(rotaSelAtual()?.id);
+      if (v) openViagemDespesaModal(v);
+    });
+    $('#btnManutNova')?.addEventListener('click', () => openManutencaoModal());
+    document.querySelectorAll('[data-viagem-ver]').forEach((b) => b.addEventListener('click', () => {
+      const v = S.viagens.find((x) => x.id === b.dataset.viagemVer);
+      if (v) openViagemVerModal(v);
+    }));
+    const alterar = async (pergunta, consulta, ok) => {
+      if (pergunta && !window.confirm(pergunta)) return;
+      const { error } = await consulta();
+      if (error) toast(`Erro: ${error.message}`);
+      else {
+        toast(ok);
+        await loadAllData({ silencioso: true });
+      }
+    };
+    document.querySelectorAll('[data-despesa-del]').forEach((b) => b.addEventListener('click', () =>
+      alterar('Apagar este gasto?', () => sb.from('viagem_despesas_cn').delete().eq('id', b.dataset.despesaDel), 'Gasto apagado.')));
+    document.querySelectorAll('[data-manut-del]').forEach((b) => b.addEventListener('click', () =>
+      alterar('Apagar esta manutenção?', () => sb.from('manutencoes_cn').delete().eq('id', b.dataset.manutDel), 'Manutenção apagada.')));
+    document.querySelectorAll('[data-manut-feita]').forEach((b) => b.addEventListener('click', () =>
+      alterar('Marcar esta revisão como feita? O aviso some. Registre também a manutenção com a próxima data.',
+        () => sb.from('manutencoes_cn').update({ revisao_feita: true }).eq('id', b.dataset.manutFeita), 'Revisão marcada como feita.')));
+  }
+
   function renderRotas() {
     const metricas = S.rotas.map((r) => ({ rota: r, m: calcRotaMetrics(r) }));
     const liberadas = metricas.filter((x) => x.m.statusEfetivo === 'liberado');
@@ -7550,6 +8100,8 @@
           </div>
         </div>
       </section>
+
+      ${renderAvisosRevisao()}
 
       <div class="rotas-cards-grid">
         ${metricas.map(({ rota, m }) => `
@@ -7620,6 +8172,8 @@
               ${sm.statusEfetivo === 'em_rota' ? '<button type="button" class="btn bp bsm" id="btnEncerrarCicloRota">Encerrar viagem (novo ciclo)</button>' : ''}
             </div>
           </div>
+
+          ${renderViagemRota(sel)}
 
           <div class="rota-detail-grid">
             <!-- Paradas da rota -->
@@ -7764,6 +8318,8 @@
             })()}
           </div>
         </div>` : ''}
+
+      ${renderManutencao()}
     `;
   }
 
@@ -9274,30 +9830,20 @@
         const r = rotaSelAtual();
         if (!r) return;
         const novoSt = b.dataset.rotaStatus;
+        if (novoSt === 'em_rota') { await confirmarSaidaCaminhao(r); return; }
         const { error } = await sb.from('rotas').update({ status_caminhao: novoSt, atualizado_em: new Date().toISOString() }).eq('id', r.id);
         if (error) toast(`Erro: ${error.message}`);
         else {
-          toast(novoSt === 'em_rota' ? 'Caminhão marcado como em rota! Agora você pode avisar os clientes.' : 'Caminhão liberado para esta rota!');
+          toast('Caminhão liberado para esta rota!');
           await loadAllData({ silencioso: true });
         }
       });
     });
     $('#btnEncerrarCicloRota')?.addEventListener('click', async () => {
       const r = rotaSelAtual();
-      if (!r) return;
-      const { error } = await sb.from('rotas').update({
-        status_caminhao: 'acumulando',
-        ultimo_ciclo_em: new Date().toISOString(),
-        avisos_enviados: {},
-        pedidos_extras: [],
-        atualizado_em: new Date().toISOString(),
-      }).eq('id', r.id);
-      if (error) toast(`Erro: ${error.message}`);
-      else {
-        toast('Viagem encerrada! Novo ciclo da rota iniciado.');
-        await loadAllData({ silencioso: true });
-      }
+      if (r) await encerrarViagem(r);
     });
+    bindViagemEvents(rotaSelAtual);
     $('#frmAddParada')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const r = rotaSelAtual();
