@@ -45,3 +45,49 @@ assert.deepEqual(vs, { valor: 120, qtd: 0 });
 assert.equal(g1.textoVencido(vs), 'Cliente com R$ 120,00 vencido');
 assert.deepEqual(g1.vencidoCliente(null), { valor: 0, qtd: 0 });
 console.log('HELPERS_OK (17 verificações)');
+
+// Contas vencidas no Início: filtros por dias e adiamento (ajudantes puros)
+const vci = src.indexOf('  // ---------- Contas vencidas no Início'), vcf = src.indexOf('  // ---------- fim: contas vencidas');
+assert.ok(ini < vci && vci < vcf && vcf < fim, 'trecho das contas vencidas encontrado (dentro do trecho CN-1)');
+const fmtBr = (iso) => String(iso).slice(0, 10).split('-').reverse().join('/');
+const w = new Function('S', 'fmtMoney', 'window', 'fmtDateBr', src.slice(ini, fim) + '; return {filtrarContasVencidas, novaDataAdiamento, erroNovaDataAdiamento, diasEntreIso, somarDiasIso, textoAtraso, rpcInexistente, dataIsoValida};');
+const H = w(S, fmtMoney, {}, fmtBr);
+const HOJE = '2026-12-21';
+const nv = (id, venc, extra = {}) => ({ id, status: 'Em aberto', total: 100, valor_pago: 0, data_vencimento: venc, empresa_id: 'cn', ...extra });
+const lista = [
+  nv('d70', '2026-10-12'), nv('d60', '2026-10-22'), nv('d59', '2026-10-23'), nv('d30', '2026-11-21'), nv('d15', '2026-12-06'),
+  nv('d1', '2026-12-20'), nv('hoje', HOJE), nv('fut', '2026-12-30'), nv('paga', '2026-10-01', { status: 'Pago', valor_pago: 100 }),
+  nv('zerada', '2026-10-01', { valor_pago: 100 }), nv('semdata', null), nv('farias', '2026-11-01', { empresa_id: 'fa' }),
+  nv('parcial', '2026-11-10', { total: 500, valor_pago: 120 }), nv('venc', '2026-12-10', { status: 'Vencido' }), nv('cancel', '2026-10-05', { status: 'Cancelado' }),
+];
+const ids = (r) => r.map((v) => v.id);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'todas', HOJE)), ['d70', 'd60', 'd59', 'farias', 'parcial', 'd30', 'd15', 'venc', 'd1']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, '60', HOJE)), ['d70', 'd60']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, '30', HOJE)), ['d70', 'd60', 'd59', 'farias', 'parcial', 'd30']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, '15', HOJE)), ['d70', 'd60', 'd59', 'farias', 'parcial', 'd30', 'd15']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'hoje', HOJE)), ['hoje']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'todas', HOJE, { empresaId: 'fa' })), ['farias']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'periodo', HOJE, { de: '2026-12-01', ate: '2026-12-31' })), ['d15', 'venc', 'd1', 'hoje', 'fut']);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'periodo', HOJE, { de: '2026-12-31', ate: '2026-12-01' })), []);
+assert.deepEqual(ids(H.filtrarContasVencidas(lista, 'periodo', HOJE, { de: '2026-12-20', ate: '2026-12-20' })), ['d1']);
+assert.deepEqual(ids(H.filtrarContasVencidas(null, 'todas', HOJE)), []);
+assert.equal(H.diasEntreIso('2026-12-01', '2026-12-21'), 20); assert.equal(H.diasEntreIso('2026-12-21', '2026-12-01'), -20);
+assert.equal(H.diasEntreIso('2026-02-28', '2026-03-01'), 1); assert.equal(H.somarDiasIso('2026-12-25', 10), '2027-01-04');
+assert.deepEqual(['há 20 dias', 'há 1 dia', 'vence hoje', 'vence amanhã', 'vence em 9 dias'], [H.textoAtraso(20), H.textoAtraso(1), H.textoAtraso(0), H.textoAtraso(-1), H.textoAtraso(-9)]);
+// adiar: +N dias soma ao MAIS TARDIO entre vencimento atual e hoje
+assert.equal(H.novaDataAdiamento('2026-10-01', HOJE, 7), '2026-12-28');
+assert.equal(H.novaDataAdiamento(HOJE, HOJE, 15), '2027-01-05');
+assert.equal(H.novaDataAdiamento('2026-12-30', HOJE, 30), '2027-01-29');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, '2026-12-28'), '');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, HOJE), '');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, ''), 'Escolha a nova data.');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, '2026-02-30'), 'Data inválida.');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, '2026-12-20'), 'A nova data não pode ser no passado.');
+assert.equal(H.erroNovaDataAdiamento('2026-12-30', HOJE, '2026-12-30'), 'A nova data precisa ser depois do vencimento atual (30/12/2026).');
+assert.equal(H.erroNovaDataAdiamento('2026-12-30', HOJE, '2026-12-25'), 'A nova data precisa ser depois do vencimento atual (30/12/2026).');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, '2028-12-20'), '');
+assert.equal(H.erroNovaDataAdiamento('2026-12-10', HOJE, '2028-12-21'), 'Data muito distante. O máximo é 2 anos a partir de hoje.');
+assert.ok(H.rpcInexistente({ code: 'PGRST202', message: 'x' }) && H.rpcInexistente({ message: 'Could not find the function public.adiar_vencimento_cn(...) in the schema cache' }));
+assert.ok(H.rpcInexistente({ message: 'function public.adiar_vencimento_cn(uuid, date, text) does not exist' }));
+assert.ok(!H.rpcInexistente({ message: 'Nota não encontrada.' }) && !H.rpcInexistente(null));
+console.log('VENCIDAS_OK (contas vencidas e adiamento)');

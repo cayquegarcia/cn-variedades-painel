@@ -1300,6 +1300,60 @@ table { border-collapse: collapse; }
   .foto-prev { font-size: 13px; }
 }
 
+/* ---------- Início: cartão "Contas vencidas" e janela "Adiar vencimento" (letra nunca abaixo de 13px) ---------- */
+.venc-card .csub, .venc-card .bdg, .venc-card .nota-valores, .venc-card .empty, .venc-card label { font-size: 13px; }
+.venc-chips, .adv-atalhos { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.venc-chip {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--bd2); border-radius: 999px; background: var(--card); color: var(--txt2);
+  font-size: 13.5px; font-weight: 600; transition: border-color 0.15s, background 0.15s;
+}
+.venc-chip small { font-size: 13px; font-weight: 600; color: var(--mut); }
+.venc-chip:hover { border-color: rgba(36, 20, 20, 0.2); }
+.venc-chip[aria-pressed="true"] { color: var(--burg); background: var(--rbg); border-color: rgba(196, 18, 48, 0.45); }
+.venc-chip[aria-pressed="true"] small { color: inherit; }
+.venc-periodo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 12px; }
+.venc-resumo {
+  display: flex; flex-wrap: wrap; gap: 6px 28px; padding: 10px 14px; margin-bottom: 8px;
+  background: #FBF8F7; border: 1px solid var(--bd); border-radius: 12px;
+}
+.venc-resumo > div { display: flex; flex-direction: column; gap: 1px; }
+.venc-resumo-lbl { font-size: 13px; color: var(--mut); }
+.venc-resumo-val { font-family: var(--disp); font-size: 20px; letter-spacing: -0.01em; }
+.venc-row { align-items: flex-start; }
+.venc-info { flex: 1 1 220px; min-width: 0; }
+.venc-cli { font-weight: 700; font-size: 14.5px; overflow-wrap: anywhere; }
+.venc-sub { font-size: 13px; color: var(--mut); line-height: 1.5; }
+.venc-sub .bdg { margin-left: 2px; }
+.venc-valor { flex: 0 1 auto; font-size: 14px; }
+.venc-acoes { flex: 0 0 auto; }
+.venc-mais { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 12px; }
+
+.adv-modal { display: flex; flex-direction: column; gap: 12px; }
+.adv-modal .csub, .adv-modal label, .adv-rotulo, .adv-dica, .adv-nota span, .adv-modal .inp { font-size: 13px; }
+.adv-nota { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; padding: 12px 14px; background: #FBF8F7; border: 1px solid var(--bd); border-radius: 12px; }
+.adv-nota > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.adv-nota span { color: var(--mut); }
+.adv-nota strong { font-size: 14.5px; overflow-wrap: anywhere; }
+.adv-form { display: flex; flex-direction: column; gap: 12px; }
+.adv-rotulo { font-weight: 600; color: var(--txt2); }
+.adv-atalhos { margin: 0; }
+.adv-dica { color: var(--mut); font-weight: 400; }
+.adv-nova { font-size: 16px; font-weight: 700; color: var(--g); padding: 10px 14px; background: var(--gbg); border-radius: 12px; }
+.adv-nova.adv-nova-erro { color: var(--red); background: var(--rbg); font-size: 14px; }
+.adv-erro { font-size: 13px; padding: 10px 14px; border-radius: 12px; background: var(--rbg); color: #881337; }
+.adv-erro[hidden] { display: none; }
+.adv-botoes { justify-content: flex-end; }
+@media (max-width: 860px) {
+  .venc-chip { min-height: 44px; }
+  .venc-row { gap: 8px; }
+  .venc-acoes { width: 100%; }
+  .venc-acoes .btn { flex: 1 1 0; }
+  .venc-valor { width: 100%; }
+  .adv-botoes .btn { flex: 1 1 0; }
+  .adv-modal .inp { font-size: 16px; }
+}
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @page romaneio { size: A4 portrait; margin: 10mm; }
