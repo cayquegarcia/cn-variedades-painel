@@ -1642,9 +1642,21 @@
             <input class="inp" id="prEmb" type="number" min="1" value="${Number(prod?.qtd_embalagem ?? 1)}" />
           </div>
         </div>
-        <div class="field">
-          <label>URL da foto</label>
-          <input class="inp" id="prFoto" value="${esc(prod?.foto_url || '')}" placeholder="https://cnvariedades.com/uploads/..." />
+        <div class="field foto-field">
+          <label>Foto do produto</label>
+          <div class="foto-row">
+            <div class="foto-prev" id="prFotoPrev" aria-hidden="true"><span>Sem foto</span></div>
+            <div class="foto-acoes">
+              <button type="button" class="btn bs" id="btnTirarFoto">Tirar foto</button>
+              <input type="file" accept="image/*" id="prFotoArq" hidden />
+              <div class="foto-msg" id="prFotoMsg" role="status" aria-live="polite">No celular, abre a câmera ou a galeria.</div>
+            </div>
+          </div>
+          <details class="foto-avancado">
+            <summary>Opções avançadas</summary>
+            <label for="prFoto">Endereço (URL) da foto</label>
+            <input class="inp" id="prFoto" value="${esc(prod?.foto_url || '')}" placeholder="https://cnvariedades.com/uploads/..." />
+          </details>
         </div>
         <div class="field">
           <label>Pendência de conferência (deixe vazio ao confirmar)</label>
@@ -1657,10 +1669,18 @@
       </form>
     `);
 
+    const fotoEnvio = { atual: null }; // envio de foto em andamento (o Salvar espera, sem travar antes)
+    ligarFotoProduto(fotoEnvio);
+
     $('#frmProd').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#btnSalvarProd');
       btn.disabled = true;
+      if (fotoEnvio.atual) {
+        // foto ainda subindo: espera terminar (com sucesso ou erro) para não salvar sem o endereço dela
+        btn.textContent = 'Enviando foto...';
+        await fotoEnvio.atual.catch(() => {});
+      }
       btn.textContent = 'Salvando...';
       const catNome = $('#prCat').value;
       const catObj = S.categorias.find((c) => c.nome === catNome);
@@ -1701,6 +1721,163 @@
         btn.disabled = false;
         btn.textContent = 'Salvar produto';
       }
+    });
+  }
+
+  // ---------- Foto do produto (tirar foto / galeria -> Supabase Storage) ----------
+  const FOTO_BUCKET = 'produtos-fotos';
+  const FOTO_LADO_MAX = 1000;
+  const FOTO_QUALIDADE = 0.8;
+
+  // Reduz a imagem no aparelho: lado maior no máximo 1000 px, JPEG qualidade 0,8 (fundo branco p/ PNG transparente)
+  async function reduzirFotoParaJpeg(arquivo) {
+    let fonte;
+    let largura;
+    let altura;
+    let urlTemp = '';
+    if (typeof createImageBitmap === 'function') {
+      try {
+        fonte = await createImageBitmap(arquivo, { imageOrientation: 'from-image' });
+      } catch (_) {
+        fonte = null;
+      }
+    }
+    if (fonte) {
+      largura = fonte.width;
+      altura = fonte.height;
+    } else {
+      urlTemp = URL.createObjectURL(arquivo);
+      fonte = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('imagem inválida'));
+        img.src = urlTemp;
+      });
+      largura = fonte.naturalWidth;
+      altura = fonte.naturalHeight;
+    }
+    try {
+      if (!largura || !altura) throw new Error('imagem inválida');
+      const escala = Math.min(1, FOTO_LADO_MAX / Math.max(largura, altura));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(largura * escala));
+      cv.height = Math.max(1, Math.round(altura * escala));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(fonte, 0, 0, cv.width, cv.height);
+      const blob = await new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', FOTO_QUALIDADE));
+      if (!blob) throw new Error('não consegui reduzir a imagem');
+      return blob;
+    } finally {
+      if (typeof fonte.close === 'function') fonte.close();
+      if (urlTemp) URL.revokeObjectURL(urlTemp);
+    }
+  }
+
+  function nomeArquivoFoto(codigo) {
+    const base = String(codigo || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'novo';
+    return `${TENANT_ID}/${base}-${Date.now()}.jpg`;
+  }
+
+  function mensagemErroFoto(err) {
+    const txt = `${err?.message || ''} ${err?.error || ''} ${err?.statusCode || ''}`.toLowerCase();
+    if (txt.includes('bucket not found') || txt.includes('not found') || txt.includes('404')) {
+      return 'O envio de fotos ainda não foi ativado. Você pode salvar o produto sem foto por enquanto.';
+    }
+    if (txt.includes('row-level security') || txt.includes('unauthorized') || txt.includes('403') || txt.includes('permission')) {
+      return 'Sem permissão para enviar fotos. Você pode salvar o produto sem foto.';
+    }
+    return 'Não consegui enviar a foto. Tente de novo.';
+  }
+
+  async function enviarFotoProduto(blob, codigo) {
+    const caminho = nomeArquivoFoto(codigo);
+    const envio = sb.storage.from(FOTO_BUCKET).upload(caminho, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
+    const limite = new Promise((_, reject) => setTimeout(() => reject(new Error('tempo esgotado')), 60000));
+    const { error } = await Promise.race([envio, limite]);
+    if (error) throw error;
+    const { data } = sb.storage.from(FOTO_BUCKET).getPublicUrl(caminho);
+    const url = data?.publicUrl;
+    if (!url) throw new Error('sem endereço público');
+    return url;
+  }
+
+  function ligarFotoProduto(fotoEnvio) {
+    const btnFoto = $('#btnTirarFoto');
+    const arq = $('#prFotoArq');
+    const campo = $('#prFoto');
+    const prev = $('#prFotoPrev');
+    const msg = $('#prFotoMsg');
+    if (!btnFoto || !arq || !campo || !prev || !msg) return;
+    let urlLocal = '';
+
+    const mostrar = (texto, tipo = '') => {
+      msg.textContent = texto;
+      msg.className = `foto-msg ${tipo}`.trim();
+    };
+    const desenharPrev = (src, srcReserva = '') => {
+      prev.textContent = '';
+      if (!src) {
+        const sp = document.createElement('span');
+        sp.textContent = 'Sem foto';
+        prev.appendChild(sp);
+        return;
+      }
+      const img = document.createElement('img');
+      img.alt = 'Prévia da foto do produto';
+      img.addEventListener('error', () => {
+        if (srcReserva && img.src !== srcReserva) {
+          img.src = srcReserva;
+        } else {
+          prev.textContent = '';
+          const sp = document.createElement('span');
+          sp.textContent = 'Não abriu';
+          prev.appendChild(sp);
+        }
+      });
+      img.src = src;
+      prev.appendChild(img);
+    };
+    desenharPrev(campo.value.trim());
+    campo.addEventListener('input', () => desenharPrev(campo.value.trim()));
+
+    btnFoto.addEventListener('click', () => {
+      if (fotoEnvio.atual) return;
+      arq.click();
+    });
+
+    arq.addEventListener('change', () => {
+      const arquivo = arq.files && arq.files[0];
+      arq.value = '';
+      if (!arquivo) return;
+      const trabalho = (async () => {
+        btnFoto.disabled = true;
+        mostrar('Enviando foto...', 'enviando');
+        try {
+          const blob = await reduzirFotoParaJpeg(arquivo);
+          if (urlLocal) URL.revokeObjectURL(urlLocal);
+          urlLocal = URL.createObjectURL(blob);
+          desenharPrev(urlLocal);
+          const url = await enviarFotoProduto(blob, $('#prCod')?.value);
+          campo.value = url;
+          desenharPrev(url, urlLocal);
+          mostrar('Foto enviada!', 'ok');
+        } catch (err) {
+          console.error('Falha ao enviar foto do produto', err);
+          desenharPrev(campo.value.trim());
+          mostrar(mensagemErroFoto(err), 'erro');
+        } finally {
+          btnFoto.disabled = false;
+        }
+      })();
+      fotoEnvio.atual = trabalho;
+      void trabalho.finally(() => {
+        if (fotoEnvio.atual === trabalho) fotoEnvio.atual = null;
+      });
     });
   }
 

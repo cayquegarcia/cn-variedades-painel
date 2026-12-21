@@ -408,6 +408,22 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
 .chead + .lrow { padding-top: 0; }
 .thumb { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; background: #F3EEED; border: 1px solid var(--bd); flex-shrink: 0; }
 .thumblg { width: 58px; height: 58px; border-radius: 14px; object-fit: cover; background: #F3EEED; border: 1px solid var(--bd); flex-shrink: 0; }
+/* Foto do produto: botão "Tirar foto", prévia e opções avançadas */
+.foto-row { display: flex; align-items: center; gap: 12px; }
+.foto-prev {
+  width: 76px; height: 76px; flex-shrink: 0; border-radius: 14px; overflow: hidden; background: #FAF7F6;
+  border: 1px dashed var(--bd2); display: grid; place-items: center; text-align: center;
+  color: var(--mut); font-size: 12px; font-weight: 500;
+}
+.foto-prev img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.foto-acoes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; flex: 1; }
+.foto-msg { font-size: 12.5px; font-weight: 500; color: var(--mut); line-height: 1.35; }
+.foto-msg.enviando { color: var(--txt2); }
+.foto-msg.ok { color: var(--g); }
+.foto-msg.erro { color: var(--red); }
+.foto-avancado { margin-top: 6px; }
+.foto-avancado summary { cursor: pointer; color: var(--mut); font-size: 13px; font-weight: 600; padding: 6px 0; }
+.foto-avancado .inp { margin-top: 6px; width: 100%; }
 
 .fbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 1px 1px 4px; scrollbar-width: none; }
