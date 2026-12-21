@@ -859,6 +859,17 @@
       ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(waText)}`
       : `https://wa.me/?text=${encodeURIComponent(waText)}`;
 
+    // Botão "Mandar notinha ao cliente": só com venda gravada (id + número do pedido).
+    const podeCompartilhar = !!(venda.id && venda.numero_pedido);
+    const nomeArquivoPdf = `CN-${venda.numero_pedido}.pdf`;
+    const opcoesPdf = {
+      margin: 6,
+      filename: nomeArquivoPdf,
+      image: { type: 'jpeg', quality: 0.96 },
+      html2canvas: { scale: 2, useCORS: true },
+      jsPDF: { unit: 'mm', format: 'a5', orientation: 'landscape' },
+    };
+
     openModal(`
       <div class="chead">
         <div>
@@ -871,6 +882,7 @@
       ${buildReceiptHtml(venda)}
 
       <div class="fbar" style="margin-top:12px">
+        ${podeCompartilhar ? `<button class="btn bwa btn-share-a5" id="btnShareA5" disabled>Preparando notinha...</button>` : ''}
         <button class="btn bp" id="btnPrintA5">Imprimir ½ A4 horizontal</button>
         <button class="btn bbl" id="btnPdfA5">Baixar PDF (para WhatsApp)</button>
         <a class="btn bwa" href="${waUrl}" target="_blank" rel="noopener">Enviar no WhatsApp</a>
@@ -893,13 +905,7 @@
       if (!sheet) return;
       if (typeof window.html2pdf === 'function') {
         toast('Gerando PDF ½ A4 horizontal...');
-        const opt = {
-          margin: 6,
-          filename: `CN-${venda.numero_pedido}.pdf`,
-          image: { type: 'jpeg', quality: 0.96 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: 'a5', orientation: 'landscape' },
-        };
+        const opt = opcoesPdf;
         try {
           await window.html2pdf().set(opt).from(sheet).save();
           toast(`PDF CN-${venda.numero_pedido}.pdf baixado! Anexe no WhatsApp do cliente.`);
@@ -919,6 +925,128 @@
         toast('Texto do pedido copiado!');
       } catch {
         toast('Não foi possível copiar automaticamente.');
+      }
+    });
+
+    // ---- "Mandar notinha ao cliente": PDF pré-gerado em segundo plano + compartilhar do celular ----
+    // O PDF é gerado UMA vez, assim que a janela abre. Ao tocar, o compartilhar abre na hora
+    // (iPhone/Safari exige que o share saia logo após o toque). Nada é enviado sozinho.
+    const btnShare = $('#btnShareA5');
+    if (!btnShare) return;
+    const rotuloShare = 'Mandar notinha ao cliente';
+    let estadoShare = 'preparando'; // preparando | pronto | falhou
+    let pdfBlob = null;
+    let pdfFile = null;
+    let janelaFechada = false;
+    modalCleanup = () => {
+      janelaFechada = true;
+      pdfBlob = null;
+      pdfFile = null;
+    };
+    const botaoVivo = () => !janelaFechada && $('#btnShareA5') === btnShare;
+
+    function baixarBlobPdf(blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = nomeArquivoPdf;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    // Plano B (computador, navegador sem suporte, erro): baixa o PDF e abre o WhatsApp com o texto.
+    async function mandarPeloFluxoAntigo() {
+      try {
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      } catch (err) {
+        console.warn('Não abriu o WhatsApp', err);
+      }
+      if (pdfBlob) {
+        try {
+          baixarBlobPdf(pdfBlob);
+          toast('PDF baixado. Anexe no WhatsApp.');
+          return;
+        } catch (err) {
+          console.warn('Não baixou o PDF pré-gerado', err);
+        }
+      }
+      // PDF não ficou pronto: mesmo caminho do botão "Baixar PDF" (inclui o plano de imprimir).
+      $('#btnPdfA5')?.click();
+    }
+
+    function preGerarPdf() {
+      if (typeof window.html2pdf !== 'function') return Promise.reject(new Error('html2pdf indisponível'));
+      const sheet = $('#a5Sheet');
+      if (!sheet) return Promise.reject(new Error('Notinha não encontrada'));
+      const gerar = window.html2pdf().set(opcoesPdf).from(sheet).outputPdf('blob');
+      const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('Tempo esgotado ao gerar o PDF')), 30000));
+      return Promise.race([gerar, limite]);
+    }
+
+    let pdfPronto;
+    try {
+      pdfPronto = preGerarPdf();
+    } catch (err) {
+      pdfPronto = Promise.reject(err);
+    }
+    pdfPronto
+      .then((blob) => {
+        if (!botaoVivo()) return; // janela fechada durante a geração: descarta
+        if (!blob || !blob.size) throw new Error('PDF vazio');
+        pdfBlob = blob;
+        try {
+          pdfFile = new File([blob], nomeArquivoPdf, { type: 'application/pdf' });
+        } catch {
+          pdfFile = null;
+        }
+        estadoShare = 'pronto';
+        btnShare.disabled = false;
+        btnShare.textContent = rotuloShare;
+      })
+      .catch((err) => {
+        console.warn('Pré-geração do PDF falhou', err);
+        if (!botaoVivo()) return;
+        estadoShare = 'falhou';
+        btnShare.disabled = false;
+        btnShare.textContent = rotuloShare;
+      });
+
+    btnShare.addEventListener('click', async () => {
+      if (estadoShare === 'preparando') return;
+      if (btnShare.dataset.ocupado) return;
+      btnShare.dataset.ocupado = '1';
+      try {
+        const podeShareArquivo =
+          estadoShare === 'pronto' &&
+          pdfFile &&
+          typeof navigator.share === 'function' &&
+          typeof navigator.canShare === 'function' &&
+          (() => {
+            try {
+              return !!navigator.canShare({ files: [pdfFile] });
+            } catch {
+              return false;
+            }
+          })();
+        if (podeShareArquivo) {
+          try {
+            await navigator.share({ files: [pdfFile], text: waText, title: `Notinha CN ${venda.numero_pedido}` });
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return; // vendedor cancelou: sem erro
+            console.warn('Compartilhar falhou', err);
+            if (!botaoVivo()) return;
+            toast('Não deu para abrir o compartilhar. Vou baixar o PDF e abrir o WhatsApp.');
+          }
+        }
+        if (!botaoVivo()) return;
+        await mandarPeloFluxoAntigo();
+      } finally {
+        delete btnShare.dataset.ocupado;
       }
     });
   }
@@ -1301,7 +1429,7 @@
       const vendaId = nota ? nota.id : null;
       const empresaId = nota ? nota.empresa_id || null : empresaSel || null;
       if (!vendaId && !clienteId) {
-        toast('Escolha uma nota para dar baixa.');
+        toast('Escolha uma nota para registrar o pagamento.');
         return;
       }
       if (forma.value === 'Cheque') {
@@ -1647,9 +1775,21 @@
             <input class="inp" id="prEmb" type="number" min="1" value="${Number(prod?.qtd_embalagem ?? 1)}" />
           </div>
         </div>
-        <div class="field">
-          <label>URL da foto</label>
-          <input class="inp" id="prFoto" value="${esc(prod?.foto_url || '')}" placeholder="https://cnvariedades.com/uploads/..." />
+        <div class="field foto-field">
+          <label>Foto do produto</label>
+          <div class="foto-row">
+            <div class="foto-prev" id="prFotoPrev" aria-hidden="true"><span>Sem foto</span></div>
+            <div class="foto-acoes">
+              <button type="button" class="btn bs" id="btnTirarFoto">Tirar foto</button>
+              <input type="file" accept="image/*" id="prFotoArq" hidden />
+              <div class="foto-msg" id="prFotoMsg" role="status" aria-live="polite">No celular, abre a câmera ou a galeria.</div>
+            </div>
+          </div>
+          <details class="foto-avancado">
+            <summary>Opções avançadas</summary>
+            <label for="prFoto">Endereço (URL) da foto</label>
+            <input class="inp" id="prFoto" value="${esc(prod?.foto_url || '')}" placeholder="https://cnvariedades.com/uploads/..." />
+          </details>
         </div>
         <div class="field">
           <label>Pendência de conferência (deixe vazio ao confirmar)</label>
@@ -1662,10 +1802,18 @@
       </form>
     `);
 
+    const fotoEnvio = { atual: null }; // envio de foto em andamento (o Salvar espera, sem travar antes)
+    ligarFotoProduto(fotoEnvio);
+
     $('#frmProd').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#btnSalvarProd');
       btn.disabled = true;
+      if (fotoEnvio.atual) {
+        // foto ainda subindo: espera terminar (com sucesso ou erro) para não salvar sem o endereço dela
+        btn.textContent = 'Enviando foto...';
+        await fotoEnvio.atual.catch(() => {});
+      }
       btn.textContent = 'Salvando...';
       const catNome = $('#prCat').value;
       const catObj = S.categorias.find((c) => c.nome === catNome);
@@ -1706,6 +1854,163 @@
         btn.disabled = false;
         btn.textContent = 'Salvar produto';
       }
+    });
+  }
+
+  // ---------- Foto do produto (tirar foto / galeria -> Supabase Storage) ----------
+  const FOTO_BUCKET = 'produtos-fotos';
+  const FOTO_LADO_MAX = 1000;
+  const FOTO_QUALIDADE = 0.8;
+
+  // Reduz a imagem no aparelho: lado maior no máximo 1000 px, JPEG qualidade 0,8 (fundo branco p/ PNG transparente)
+  async function reduzirFotoParaJpeg(arquivo) {
+    let fonte;
+    let largura;
+    let altura;
+    let urlTemp = '';
+    if (typeof createImageBitmap === 'function') {
+      try {
+        fonte = await createImageBitmap(arquivo, { imageOrientation: 'from-image' });
+      } catch (_) {
+        fonte = null;
+      }
+    }
+    if (fonte) {
+      largura = fonte.width;
+      altura = fonte.height;
+    } else {
+      urlTemp = URL.createObjectURL(arquivo);
+      fonte = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('imagem inválida'));
+        img.src = urlTemp;
+      });
+      largura = fonte.naturalWidth;
+      altura = fonte.naturalHeight;
+    }
+    try {
+      if (!largura || !altura) throw new Error('imagem inválida');
+      const escala = Math.min(1, FOTO_LADO_MAX / Math.max(largura, altura));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(largura * escala));
+      cv.height = Math.max(1, Math.round(altura * escala));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(fonte, 0, 0, cv.width, cv.height);
+      const blob = await new Promise((resolve) => cv.toBlob(resolve, 'image/jpeg', FOTO_QUALIDADE));
+      if (!blob) throw new Error('não consegui reduzir a imagem');
+      return blob;
+    } finally {
+      if (typeof fonte.close === 'function') fonte.close();
+      if (urlTemp) URL.revokeObjectURL(urlTemp);
+    }
+  }
+
+  function nomeArquivoFoto(codigo) {
+    const base = String(codigo || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'novo';
+    return `${TENANT_ID}/${base}-${Date.now()}.jpg`;
+  }
+
+  function mensagemErroFoto(err) {
+    const txt = `${err?.message || ''} ${err?.error || ''} ${err?.statusCode || ''}`.toLowerCase();
+    if (txt.includes('bucket not found') || txt.includes('not found') || txt.includes('404')) {
+      return 'O envio de fotos ainda não foi ativado. Você pode salvar o produto sem foto por enquanto.';
+    }
+    if (txt.includes('row-level security') || txt.includes('unauthorized') || txt.includes('403') || txt.includes('permission')) {
+      return 'Sem permissão para enviar fotos. Você pode salvar o produto sem foto.';
+    }
+    return 'Não consegui enviar a foto. Tente de novo.';
+  }
+
+  async function enviarFotoProduto(blob, codigo) {
+    const caminho = nomeArquivoFoto(codigo);
+    const envio = sb.storage.from(FOTO_BUCKET).upload(caminho, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
+    const limite = new Promise((_, reject) => setTimeout(() => reject(new Error('tempo esgotado')), 60000));
+    const { error } = await Promise.race([envio, limite]);
+    if (error) throw error;
+    const { data } = sb.storage.from(FOTO_BUCKET).getPublicUrl(caminho);
+    const url = data?.publicUrl;
+    if (!url) throw new Error('sem endereço público');
+    return url;
+  }
+
+  function ligarFotoProduto(fotoEnvio) {
+    const btnFoto = $('#btnTirarFoto');
+    const arq = $('#prFotoArq');
+    const campo = $('#prFoto');
+    const prev = $('#prFotoPrev');
+    const msg = $('#prFotoMsg');
+    if (!btnFoto || !arq || !campo || !prev || !msg) return;
+    let urlLocal = '';
+
+    const mostrar = (texto, tipo = '') => {
+      msg.textContent = texto;
+      msg.className = `foto-msg ${tipo}`.trim();
+    };
+    const desenharPrev = (src, srcReserva = '') => {
+      prev.textContent = '';
+      if (!src) {
+        const sp = document.createElement('span');
+        sp.textContent = 'Sem foto';
+        prev.appendChild(sp);
+        return;
+      }
+      const img = document.createElement('img');
+      img.alt = 'Prévia da foto do produto';
+      img.addEventListener('error', () => {
+        if (srcReserva && img.src !== srcReserva) {
+          img.src = srcReserva;
+        } else {
+          prev.textContent = '';
+          const sp = document.createElement('span');
+          sp.textContent = 'Não abriu';
+          prev.appendChild(sp);
+        }
+      });
+      img.src = src;
+      prev.appendChild(img);
+    };
+    desenharPrev(campo.value.trim());
+    campo.addEventListener('input', () => desenharPrev(campo.value.trim()));
+
+    btnFoto.addEventListener('click', () => {
+      if (fotoEnvio.atual) return;
+      arq.click();
+    });
+
+    arq.addEventListener('change', () => {
+      const arquivo = arq.files && arq.files[0];
+      arq.value = '';
+      if (!arquivo) return;
+      const trabalho = (async () => {
+        btnFoto.disabled = true;
+        mostrar('Enviando foto...', 'enviando');
+        try {
+          const blob = await reduzirFotoParaJpeg(arquivo);
+          if (urlLocal) URL.revokeObjectURL(urlLocal);
+          urlLocal = URL.createObjectURL(blob);
+          desenharPrev(urlLocal);
+          const url = await enviarFotoProduto(blob, $('#prCod')?.value);
+          campo.value = url;
+          desenharPrev(url, urlLocal);
+          mostrar('Foto enviada!', 'ok');
+        } catch (err) {
+          console.error('Falha ao enviar foto do produto', err);
+          desenharPrev(campo.value.trim());
+          mostrar(mensagemErroFoto(err), 'erro');
+        } finally {
+          btnFoto.disabled = false;
+        }
+      })();
+      fotoEnvio.atual = trabalho;
+      void trabalho.finally(() => {
+        if (fotoEnvio.atual === trabalho) fotoEnvio.atual = null;
+      });
     });
   }
 
@@ -1887,7 +2192,7 @@
             ${linhas.map((l, idx) => `
               <div class="cheque-row-card" data-chq-idx="${idx}">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <strong style="font-size:12.5px">Cheque ${idx + 1}</strong>
+                  <strong style="font-size:14px">Cheque ${idx + 1}</strong>
                   ${linhas.length > 1 ? `<button type="button" class="btn bs bsm" data-rm-chq-linha="${idx}">Remover</button>` : ''}
                 </div>
                 <div class="fgrid2">
@@ -2196,7 +2501,7 @@
     openModal(`
       <div class="chead">
         <div>
-          <div class="ctitle">Dar baixa parcial ou total</div>
+          <div class="ctitle">Registrar pagamento parcial ou total</div>
           <div class="csub">${esc(conta.fornecedor)} · ${esc(conta.descricao || 'Conta a pagar')}</div>
         </div>
         <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
@@ -2315,7 +2620,7 @@
           : `Baixa parcial registrada! Saldo restante: ${fmtMoney(data?.saldo_restante || 0)}`);
         await loadAllData({ silencioso: true });
       } catch (err) {
-        toast(`Erro ao dar baixa: ${err.message}`);
+        toast(`Erro ao registrar pagamento: ${err.message}`);
         btn.disabled = false;
         btn.textContent = 'Confirmar baixa';
       }
@@ -2350,7 +2655,7 @@
           </div>
           <div class="fbar" style="justify-content:flex-end;margin-top:4px">
             <button type="button" class="btn bs" data-close-modal>Cancelar</button>
-            <button type="submit" class="btn bp" id="btnConfirmVincChq">Vincular e dar baixa</button>
+            <button type="submit" class="btn bp" id="btnConfirmVincChq">Vincular e registrar pagamento</button>
           </div>
         </form>` : `
         <div class="empty">Nenhuma conta aberta de fornecedor para vincular. Lance uma entrada de mercadoria ou conta a pagar primeiro.</div>
@@ -2832,7 +3137,7 @@
           </div>
           <div style="font-weight:700;font-size:13.5px;margin-top:4px">${esc(prod.nome)}</div>
           <div style="font-family:var(--disp);font-weight:800;font-size:16px;color:var(--red);margin-top:2px">
-            ${fmtMoney(preco)} <span style="font-size:11px;font-weight:600;color:var(--mut)">por ${esc(prod.unidade || 'UN')}${Number(prod.qtd_embalagem) > 1 ? ' (' + prod.qtd_embalagem + ' pçs)' : ''}</span>
+            ${fmtMoney(preco)} <span style="font-size:13px;font-weight:600;color:var(--mut)">por ${esc(prod.unidade || 'UN')}${Number(prod.qtd_embalagem) > 1 ? ' (' + prod.qtd_embalagem + ' pçs)' : ''}</span>
           </div>
           ${existing && !editMode ? `<div class="csub" style="margin-top:2px;color:var(--burg)">Já tem <strong>${fmtInt(existing.qtd)}</strong> no carrinho (vamos somar a nova quantidade).</div>` : ''}
         </div>
@@ -2877,7 +3182,7 @@
             ${[1, 6, 12, 24, 50, 100]
               .map(
                 (n) =>
-                  `<button type="button" class="pbtn" data-aq-set="${n}" style="padding:8px 4px;font-size:12px">${n}${n === 12 ? ' (1dz)' : ''}</button>`
+                  `<button type="button" class="pbtn" data-aq-set="${n}" style="padding:8px 4px;font-size:14px">${n}${n === 12 ? ' (1dz)' : ''}</button>`
               )
               .join('')}
           </div>
@@ -3710,7 +4015,7 @@
           <div class="auth-head">
             <img src="${LOGO_URL}" alt="CN Variedades" />
             <h1>Painel CN Variedades</h1>
-            <p>Vendas, Clientes, Estoque (311 produtos reais) e Financeiro</p>
+            <p>Vendas, Clientes, Estoque e Financeiro</p>
           </div>
           ${S.authMsg ? `<div class="auth-msg ${S.authMsg.kind}">${esc(S.authMsg.text)}</div>` : ''}
           ${S.conviteCodigo && S.authModo === 'convite' ? `
@@ -3736,7 +4041,7 @@
               Criar meu acesso
             </button>
           </form>
-          <p style="font-size:11px;color:var(--mut);text-align:center">
+          <p style="font-size:13px;color:var(--mut);text-align:center">
             Depois de criar, o dono libera a sua entrada no painel.
           </p>
           <button type="button" class="btn bs bblock" id="btnJaTenhoAcesso">Já tenho acesso</button>
@@ -3755,7 +4060,7 @@
               Entrar no painel
             </button>
           </form>
-          <p style="font-size:11px;color:var(--mut);text-align:center">
+          <p style="font-size:13px;color:var(--mut);text-align:center">
             O dono cadastra os acessos à equipe.
           </p>
           ${S.conviteCodigo ? '<button type="button" class="btn bs bblock" id="btnVoltarConvite">Criar meu acesso</button>' : ''}
@@ -4200,7 +4505,7 @@
           <button type="button" class="dash-shortcut dash-shortcut-sale" data-go-tab="pdv">
             <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.pdv}</span>
             <span class="dash-shortcut-label">Nova venda</span>
-            <span class="dash-shortcut-detail">${S.pdvRascunhos.length ? `${S.pdvRascunhos.length} rascunho(s) salvo(s)` : 'Abrir PDV'}</span>
+            <span class="dash-shortcut-detail">${S.pdvRascunhos.length ? `${S.pdvRascunhos.length} rascunho(s) salvo(s)` : 'Fazer uma venda'}</span>
           </button>
           <button type="button" class="dash-shortcut dash-shortcut-client" id="btnDashNovoCli">
             <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.clientes}</span>
@@ -4262,7 +4567,7 @@
               <div class="ctitle">Últimas vendas</div>
               <div class="csub">Clique em ½ A4 para imprimir ou enviar o PDF no WhatsApp</div>
             </div>
-            <button class="btn bs bsm" data-go-tab="pdv">Abrir PDV</button>
+            <button class="btn bs bsm" data-go-tab="pdv">Fazer uma venda</button>
           </div>
           ${
             vendas.length
@@ -4284,7 +4589,7 @@
                   </div>`
                   )
                   .join('')
-              : `<div class="empty">Nenhuma venda registrada ainda. Clique em <strong>+ Nova venda (PDV)</strong> para lançar o primeiro pedido real!</div>`
+              : `<div class="empty">Nenhuma venda registrada ainda. Clique em <strong>+ Nova venda</strong> para lançar o primeiro pedido real!</div>`
           }
         </div>
 
@@ -4340,7 +4645,7 @@
     const avulsoHtml = rawQ
       ? `<button type="button" class="cli-picker-item" id="btnPickCliAvulso" style="border-top:1px solid var(--bd);margin-top:4px;padding-top:10px">
           <div style="min-width:0;flex:1">
-            <div style="font-weight:700;font-size:12.5px;color:var(--burg)">Usar nome avulso: "${esc(rawQ)}"</div>
+            <div style="font-weight:700;font-size:14px;color:var(--burg)">Usar nome avulso: "${esc(rawQ)}"</div>
             <div class="csub">Venda à vista sem vincular cadastro</div>
           </div>
           <span class="bdg b-n">Avulso</span>
@@ -4729,7 +5034,7 @@
                     ${
                       S.pdvPrazoMode === 'custom'
                         ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
-                            <span style="font-size:12px;font-weight:600">Dias</span>
+                            <span style="font-size:13px;font-weight:600">Dias</span>
                             <input class="inp inp-sm" id="pdvPrazoCustomInp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${esc(String(S.pdvPrazoCustom))}" style="width:90px" />
                           </div>`
                         : ''
@@ -5054,7 +5359,7 @@
                 </div>
                 <div class="fbar">
                   ${valoresNotaHtml(v)}
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Registrar pagamento</button>
                   ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
               </div>`;
@@ -5163,7 +5468,7 @@
         ${isGestao() && (creditosCli.length || movCreditoCli.length) ? `
         <details class="cli-valores cli-credito">
           <summary>Crédito do cliente: ${creditosCli.length ? creditosCli.map((c) => `${esc(nomeEmpresa(c.empresa_id))} <strong>${fmtMoney(c.saldo)}</strong>`).join(' · ') : 'sem saldo'}</summary>
-          <div class="csub" style="margin:6px 0">Sobra de pagamentos acima da dívida, separada por empresa. Por enquanto fica só registrada (ainda não é usada no PDV).</div>
+          <div class="csub" style="margin:6px 0">Sobra de pagamentos acima da dívida, separada por empresa. Por enquanto fica só registrada (ainda não é usada nas vendas).</div>
           ${movCreditoCli.length ? movCreditoCli.map((m) => `
             <div class="lrow">
               <div>
@@ -5606,7 +5911,7 @@
                       <div class="fbar">
                         <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
                         <strong>${valorFinanceiro(rest > 0 ? rest : c.valor)}</strong>
-                        ${c.status !== 'Paga' ? `<button type="button" class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
+                        ${c.status !== 'Paga' ? `<button type="button" class="btn bp bsm" data-baixa-cp="${c.id}">Registrar pagamento</button>` : ''}
                       </div>
                     </div>`;
                 }).join('') : '<div class="empty" style="padding:14px">Nenhuma conta lançada para este fornecedor. Use <strong>+ Nova entrada</strong> para dar entrada em mercadoria.</div>'}
@@ -5713,10 +6018,10 @@
                   <div class="csub">Cód. ${esc(it.codigo)}</div>
                 </div>
                 <div class="fbar">
-                  <label style="font-size:11px">Qtd
+                  <label style="font-size:13px">Qtd
                     <input class="inp inp-sm" style="width:72px" type="number" min="1" step="1" data-ent-qtd="${idx}" value="${it.qtd}" />
                   </label>
-                  <label style="font-size:11px">Custo un. (R$)
+                  <label style="font-size:13px">Custo un. (R$)
                     <input class="inp inp-sm" style="width:94px" type="number" min="0" step="0.01" data-ent-custo="${idx}" value="${Number(it.custo_unitario).toFixed(2)}" />
                   </label>
                   <strong>${fmtMoney(Number(it.qtd) * Number(it.custo_unitario))}</strong>
@@ -6167,7 +6472,7 @@
                 <div class="fbar">
                   ${valoresNotaHtml(v, valorFinanceiro)}
                   ${wppCli ? `<a class="btn bs bsm" href="https://wa.me/55${esc(wppCli)}?text=${encodeURIComponent(msgCob)}" target="_blank" rel="noopener" title="Enviar lembrete no WhatsApp">Cobrar WPP</a>` : ''}
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Registrar pagamento</button>
                   ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>` : ''}
                   ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
@@ -6199,7 +6504,7 @@
                   </div>
                   <strong style="color:var(--g);font-size:15px">${valorFinanceiro(info.total)}</strong>
                 </div>`).join('')
-            : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'}
+            : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você registrar o pagamento de uma venda a prazo, o banco aparece aqui.</div>'}
         </div>`;
     } else if (S.finSubTab === 'integracoes') {
       body = `
@@ -6269,7 +6574,7 @@
                   <div class="fbar">
                     <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
                     <strong>${valorFinanceiro(c.status === 'Paga' ? c.valor : rest)}</strong>
-                    ${c.status !== 'Paga' ? `<button class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
+                    ${c.status !== 'Paga' ? `<button class="btn bp bsm" data-baixa-cp="${c.id}">Registrar pagamento</button>` : ''}
                   </div>
                 </div>`;
                 })
@@ -7215,7 +7520,7 @@
         <div class="chead">
           <div>
             <h2 class="ctitle">Rotas e liberação do caminhão</h2>
-            <div class="csub">Gerencie paradas, clientes da rota, gatilho de viabilidade e avisos no WhatsApp</div>
+            <div class="csub">Gerencie paradas, clientes da rota, a meta para o caminhão sair e os avisos no WhatsApp</div>
           </div>
           <div class="fbar">
             ${renderValoresToggle()}
@@ -7255,7 +7560,7 @@
             </div>
             <div class="csub">${esc(rota.dia_semana || 'Sob demanda')} · ${m.paradas.length} ${m.paradas.length === 1 ? 'parada' : 'paradas'} (${esc(m.paradas.map((p) => p.nome).slice(0, 3).join(' → ') || 'sem paradas')})</div>
             <div>
-              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
                 <span>Carga: <strong>${valorFinanceiro(m.valorAcumulado)}</strong></span>
                 <span class="csub">Meta ${valorFinanceiro(m.meta)} (${m.pct}%)</span>
               </div>
@@ -7441,7 +7746,7 @@
                             <div class="csub">${esc(c.cidade || 'Sem cidade')}${temWpp ? ' · ' + esc(c.whatsapp || c.telefone) : ' · Sem WhatsApp'}</div>
                             ${sm.paradas.length ? `
                               <div style="margin-top:5px">
-                                <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:12px" data-cli-parada="${c.id}">
+                                <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:13px" data-cli-parada="${c.id}">
                                   <option value="">Parada não definida</option>
                                   ${sm.paradas.map((p) => `<option value="${esc(p.nome)}" ${c.rota_parada === p.nome ? 'selected' : ''}>Parada: ${esc(p.nome)}</option>`).join('')}
                                 </select>
@@ -7515,14 +7820,22 @@
   }
 
   // ---------- Main Shell Render ----------
+  // Subtítulo da aba Produtos: conta os produtos que de fato foram carregados (nunca um número fixo)
+  function subtituloProdutos() {
+    const n = Array.isArray(S.produtos) ? S.produtos.length : 0;
+    if (S.loading) return 'Carregando produtos...';
+    if (!n) return 'Nenhum produto cadastrado ainda';
+    return `${fmtInt(n)} ${n === 1 ? 'produto cadastrado' : 'produtos cadastrados'}`;
+  }
+
   const NAV_ITEMS = [
     { id: 'dash', label: 'Visão Geral', short: 'Início', title: 'Painel CN Variedades', sub: 'Resumo em tempo real da operação' },
-    { id: 'pdv', label: 'Vender (PDV)', short: 'Vender', title: 'Vender (PDV)', sub: 'Preencha o cliente, lance os produtos e finalize em segundos' },
+    { id: 'pdv', label: 'Vender', short: 'Vender', title: 'Vender', sub: 'Preencha o cliente, lance os produtos e finalize em segundos' },
     { id: 'clientes', label: 'Clientes', title: 'Clientes e Crédito', sub: 'Área completa do cliente, compras, bancos e cadastro CPF/CNPJ' },
-    { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: '311 itens reais sincronizados do catálogo' },
+    { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: () => subtituloProdutos() },
     { id: 'fin', label: 'Financeiro', title: 'Financeiro da Empresa', sub: 'Caixa do dia, contas a receber, contas a pagar, cheques e Pix' },
     { id: 'fornecedores', label: 'Fornecedores', title: 'Fornecedores e Compras', sub: 'Cadastro de fornecedores, entradas de mercadoria e baixas' },
-    { id: 'rotas', label: 'Rotas', title: 'Rotas e Caminhão', sub: 'Paradas, clientes da rota, gatilho do caminhão e aviso no WhatsApp' },
+    { id: 'rotas', label: 'Rotas', title: 'Rotas e Caminhão', sub: 'Paradas, clientes da rota, aviso de que o caminhão saiu e mensagens no WhatsApp' },
     { id: 'wpp', label: 'WhatsApp', title: 'WhatsApp e Automações', sub: 'Resumo diário das 18h e avisos automáticos' },
     { id: 'equipe', label: 'Equipe', title: 'Equipe e metas', sub: 'Desempenho diário e acesso da equipe' },
   ];
@@ -7713,7 +8026,7 @@
           <header class="tbar">
             <div>
               <h1>${cur.title}</h1>
-              <div class="sub">${cur.sub}</div>
+              <div class="sub">${typeof cur.sub === 'function' ? cur.sub() : cur.sub}</div>
             </div>
             <div class="tact">
               <label class="sel-wrap" title="Filtrar por empresa">${ICONS.store}<select class="sel" id="selEmpresa" aria-label="Empresa">${empOptions}</select></label>
@@ -8491,7 +8804,7 @@
         if (v?.cliente_ref_id) S.pdvClientId = v.cliente_ref_id;
         S.tab = 'pdv';
         carregarPrecosCliente(true);
-        toast('Itens carregados no PDV!');
+        toast('Itens carregados na venda!');
         render();
       });
     });

@@ -408,6 +408,22 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
 .chead + .lrow { padding-top: 0; }
 .thumb { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; background: #F3EEED; border: 1px solid var(--bd); flex-shrink: 0; }
 .thumblg { width: 58px; height: 58px; border-radius: 14px; object-fit: cover; background: #F3EEED; border: 1px solid var(--bd); flex-shrink: 0; }
+/* Foto do produto: botão "Tirar foto", prévia e opções avançadas */
+.foto-row { display: flex; align-items: center; gap: 12px; }
+.foto-prev {
+  width: 76px; height: 76px; flex-shrink: 0; border-radius: 14px; overflow: hidden; background: #FAF7F6;
+  border: 1px dashed var(--bd2); display: grid; place-items: center; text-align: center;
+  color: var(--mut); font-size: 12px; font-weight: 500;
+}
+.foto-prev img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.foto-acoes { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; flex: 1; }
+.foto-msg { font-size: 12.5px; font-weight: 500; color: var(--mut); line-height: 1.35; }
+.foto-msg.enviando { color: var(--txt2); }
+.foto-msg.ok { color: var(--g); }
+.foto-msg.erro { color: var(--red); }
+.foto-avancado { margin-top: 6px; }
+.foto-avancado summary { cursor: pointer; color: var(--mut); font-size: 13px; font-weight: 600; padding: 6px 0; }
+.foto-avancado .inp { margin-top: 6px; width: 100%; }
 
 .fbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 1px 1px 4px; scrollbar-width: none; }
@@ -1286,6 +1302,58 @@ table { border-collapse: collapse; }
   .adv-modal .inp { font-size: 16px; }
 }
 
+/* ---------- Letra maior no celular ----------
+   Só tela (screen): a impressão e a notinha/recibo não mudam.
+   Regra: nada abaixo de 13 px; textos principais (nomes, valores, linhas de lista, botões) entre 14 e 16 px. */
+@media screen and (max-width: 860px) {
+  /* legendas, rótulos e textos de apoio */
+  .csub, .klbl, .kmeta, .pdv-hint, .dash-shortcut-detail, .bcard-sub, .nota-valores,
+  .cheque-agenda-info, .equipe-form label, .guard, .flow-item, .margem-aviso, .rota-inativo-banner,
+  .mbox-qty .aq-head .csub, .ios-group-label, .receber-filtro { font-size: 13.5px; }
+  .kmeta { font-size: 13px; }
+  .field, .field label, .auth-head p, .auth-tabs button, .pdv-empty-hit, .cli-valores summary, .cli-valores-grid { font-size: 14px; }
+  .auth-msg, .toast { font-size: 14px; }
+
+  /* etiquetas, selos e números pequenos */
+  .bdg, .bank-pill, .nbadge, .receber-qtd, .pcat, .pdv-qcard-in, .cheque-day small,
+  .top-rank, .pdv-topbar .btn-draft .draft-count { font-size: 13px; }
+  .bdg { padding: 3px 10px; }
+  .pdv-step-num { width: 24px; height: 24px; font-size: 13px; }
+  .top-rank { width: 28px; height: 28px; }
+  .pcat { letter-spacing: 0.02em; }
+
+  /* nomes, valores e linhas de lista: 14 a 16 px */
+  .pname, .pdv-hit-name, .pdv-line-name, .pdv-line-sub, .pdv-last-name, .pdv-qcard-price,
+  .nota-valores strong, .cheque-agenda-info strong, .cheque-agenda-val, .entrada-suggest button,
+  .pdv-qcard-name { font-size: 15px; }
+  .pdv-hit-name, .pdv-line-name { white-space: normal; overflow-wrap: anywhere; }
+  .bsm, .subtabs button, .valores-toggle, .chip, .pbtn, .pdv-pay-back, .btn.bsm { font-size: 14px; }
+  .sel, .inp-sm, .receber-filtro, .pdv-pay-back { font-size: 14px; }
+  .inp, .sel { font-size: 16px; }
+  .kval { font-size: 22px; }
+  .vendas-placar span { font-size: 13px; }
+  .vendas-placar strong { font-size: 20px; }
+
+  /* barra de abas de baixo */
+  .itab { font-size: 13px; min-height: 54px; gap: 2px; }
+  .ios-tabs { padding-left: 2px; padding-right: 2px; }
+
+  /* pré-visualização do romaneio de carga (só na tela; a impressão não muda) */
+  .rom-preview { font-size: 13.5px; overflow-x: auto; }
+  .rom-kpi span, .rom-tbl th, .rom-sign-line { font-size: 13px; }
+  .rom-tbl { font-size: 13px; min-width: 520px; }
+  .rom-sec-title { font-size: 15px; }
+
+  /* nada estoura para fora da tela */
+  .fbar { min-width: 0; }
+  .nota-valores { flex-wrap: wrap; }
+
+  /* foto do produto */
+  .foto-avancado summary { min-height: 44px; display: flex; align-items: center; font-size: 14px; }
+  .foto-msg { font-size: 13.5px; }
+  .foto-prev { font-size: 13px; }
+}
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @page romaneio { size: A4 portrait; margin: 10mm; }
@@ -1299,3 +1367,6 @@ table { border-collapse: collapse; }
   .rom-print { page: romaneio; }
   .rom-preview { border: none !important; border-radius: 0 !important; padding: 0 !important; }
 }
+
+/* Notinha: botão "Mandar notinha ao cliente" (área de toque grande, letra ≥ 14 px) */
+.btn-share-a5 { flex: 1 1 100%; min-height: 48px; font-size: 15px; font-weight: 700; border-radius: 12px; }
