@@ -3331,6 +3331,52 @@
       || String(a.id).localeCompare(String(b.id)));
   }
 
+  // Texto de cobrança pelo WhatsApp (só monta o texto; quem abre o WhatsApp é o botão).
+  // Usa sempre o que FALTA pagar de cada nota (vendaRestante), nunca o total original.
+  // Uma nota só: frase curta. Várias: vencidas primeiro, até 5 na lista, e os totais.
+  function montarTextoCobranca(cli, notas) {
+    const din = (n) => fmtMoney(n).replace(/\u00a0/g, ' ');
+    const hoje = addDaysIso(0);
+    const lista = (notas || []).filter((v) => vendaRestante(v) > 0);
+    const nome = (cli && cli.nome) || '';
+    const ola = nome ? `Olá ${nome}!` : 'Olá!';
+    const venceu = (v) => v.status === 'Vencido' || Boolean(v.data_vencimento && String(v.data_vencimento).slice(0, 10) < hoje);
+    const vencidas = lista.filter(venceu);
+    const aVencer = lista.filter((v) => !venceu(v));
+    const soma = (arr) => centavos(arr.reduce((t, v) => t + vendaRestante(v), 0));
+
+    if (lista.length === 1) {
+      const v = lista[0];
+      const valor = vendaParcial(v) ? `paga em parte, falta ${din(vendaRestante(v))}` : din(vendaRestante(v));
+      const quando = v.data_vencimento
+        ? `, ${venceu(v) ? 'que venceu' : 'com vencimento'} em ${fmtDateBr(v.data_vencimento)}`
+        : '';
+      return `${ola} Tudo bem? Passando para lembrar da nota ${v.numero_pedido} (${valor})${quando}, na CN Variedades. Se já pagou, é só me avisar. Qualquer dúvida estou por aqui!`;
+    }
+
+    const linhas = [`${ola} Tudo bem? Aqui é da CN Variedades.`];
+    if (!vencidas.length) {
+      linhas.push(`Passando para lembrar que você tem ${din(soma(aVencer))} em aberto.`);
+      const prox = aVencer.map((v) => v.data_vencimento).filter(Boolean).sort()[0];
+      if (prox) linhas.push(`O próximo vencimento é em ${fmtDateBr(prox)}.`);
+    } else {
+      linhas.push('Passando para lembrar das notas que estão em aberto:');
+      const itens = [...vencidas, ...aVencer].slice(0, 5).map((v) => {
+        const quando = v.data_vencimento ? ` · ${venceu(v) ? 'venceu' : 'vence'} em ${fmtDateBr(v.data_vencimento)}` : '';
+        return `- Nota ${v.numero_pedido}${quando} · falta ${din(vendaRestante(v))}`;
+      });
+      linhas.push(itens.join('\n'));
+      const resto = lista.length - itens.length;
+      if (resto > 0) linhas.push(`e mais ${resto} ${resto === 1 ? 'nota' : 'notas'}`);
+      linhas.push(`Total vencido: ${din(soma(vencidas))}`);
+      if (aVencer.length) linhas.push(`Total a vencer: ${din(soma(aVencer))}`);
+      if (aVencer.length) linhas.push(`Total que falta pagar: ${din(soma(lista))}`);
+    }
+    linhas.push('Se já pagou, é só me avisar. Qualquer dúvida estou por aqui!');
+    linhas.push('CN Variedades');
+    return linhas.join('\n');
+  }
+
   function nomeEmpresa(id) {
     const e = S.empresas.find((x) => x.id === id);
     return e ? e.nome_fantasia || e.razao_social || 'Empresa' : 'Sem empresa';
@@ -4639,10 +4685,10 @@
     const movCreditoCli = (S.creditoMovimentos || []).filter((m) => m.cliente_ref_id === cli.id);
 
     const phoneDigits = onlyDigits(cli.whatsapp || cli.telefone || '');
-    const cobrancaTxt = `Olá ${cli.nome}, aqui é da CN Variedades! Passando para lembrar do saldo em aberto de ${fmtMoney(usado)}. Se precisar de segunda via ou chave Pix, é só avisar!`;
-    const waCobranca = phoneDigits
-      ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(cobrancaTxt)}`
-      : `https://wa.me/?text=${encodeURIComponent(cobrancaTxt)}`;
+    // Cobrar no WhatsApp: só com nota em aberto. Sem número cadastrado, o botão avisa por toast.
+    const waCobranca = phoneDigits && abertasCli.length
+      ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(montarTextoCobranca(cli, abertasCli))}`
+      : '';
 
     let tabBody = '';
     if (S.cliSubTab === 'compras') {
@@ -4776,7 +4822,11 @@
           <button class="btn bp" id="btnVenderParaCli" data-cid="${cli.id}">+ Vender para este cliente</button>
           <button class="btn bwa" id="btnPagAvulsoCli" data-cid="${cli.id}">Registrar pagamento</button>
           ${isGestao() ? `<button class="btn bs" id="btnSaldoCli" data-cid="${cli.id}">+ Saldo anterior</button>` : ''}
-          <a class="btn bs" href="${waCobranca}" target="_blank" rel="noopener">WhatsApp</a>
+          ${abertasCli.length
+            ? (waCobranca
+              ? `<a class="btn bwa" id="btnCobrarWppCli" href="${waCobranca}" target="_blank" rel="noopener">Cobrar no WhatsApp</a>`
+              : '<button type="button" class="btn bwa" id="btnCobrarWppCli" data-sem-wpp="1">Cobrar no WhatsApp</button>')
+            : ''}
         </div>
       </div>
 
@@ -5799,7 +5849,7 @@
               const vencida = isVencida(v);
               const cliRec = S.clientes.find((c) => c.id === v.cliente_ref_id);
               const wppCli = cliRec?.whatsapp ? onlyDigits(cliRec.whatsapp).replace(/^55/, '') : '';
-              const msgCob = `Olá ${v.cliente_nome}! Tudo bem? Passando para lembrar da nota ${v.numero_pedido} (${fmtMoney(v.total)})${v.data_vencimento ? ` com vencimento em ${fmtDateBr(v.data_vencimento)}` : ''} na CN Variedades. Qualquer dúvida estou por aqui!`;
+              const msgCob = montarTextoCobranca({ nome: v.cliente_nome }, [v]);
               return `
               <div class="lrow">
                 <div>
@@ -8063,6 +8113,7 @@
       }
       render();
     });
+    $('#btnCobrarWppCli[data-sem-wpp]')?.addEventListener('click', () => toast('Cliente sem WhatsApp cadastrado'));
     $('#btnPagAvulsoCli')?.addEventListener('click', (e) => {
       openPaymentModal({ clienteId: e.currentTarget.dataset.cid });
     });
