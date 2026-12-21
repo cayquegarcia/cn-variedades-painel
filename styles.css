@@ -1248,6 +1248,58 @@ table { border-collapse: collapse; }
   .margem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* ---------- Letra maior no celular ----------
+   Só tela (screen): a impressão e a notinha/recibo não mudam.
+   Regra: nada abaixo de 13 px; textos principais (nomes, valores, linhas de lista, botões) entre 14 e 16 px. */
+@media screen and (max-width: 860px) {
+  /* legendas, rótulos e textos de apoio */
+  .csub, .klbl, .kmeta, .pdv-hint, .dash-shortcut-detail, .bcard-sub, .nota-valores,
+  .cheque-agenda-info, .equipe-form label, .guard, .flow-item, .margem-aviso, .rota-inativo-banner,
+  .mbox-qty .aq-head .csub, .ios-group-label, .receber-filtro { font-size: 13.5px; }
+  .kmeta { font-size: 13px; }
+  .field, .field label, .auth-head p, .auth-tabs button, .pdv-empty-hit, .cli-valores summary, .cli-valores-grid { font-size: 14px; }
+  .auth-msg, .toast { font-size: 14px; }
+
+  /* etiquetas, selos e números pequenos */
+  .bdg, .bank-pill, .nbadge, .receber-qtd, .pcat, .pdv-qcard-in, .cheque-day small,
+  .top-rank, .pdv-topbar .btn-draft .draft-count { font-size: 13px; }
+  .bdg { padding: 3px 10px; }
+  .pdv-step-num { width: 24px; height: 24px; font-size: 13px; }
+  .top-rank { width: 28px; height: 28px; }
+  .pcat { letter-spacing: 0.02em; }
+
+  /* nomes, valores e linhas de lista: 14 a 16 px */
+  .pname, .pdv-hit-name, .pdv-line-name, .pdv-line-sub, .pdv-last-name, .pdv-qcard-price,
+  .nota-valores strong, .cheque-agenda-info strong, .cheque-agenda-val, .entrada-suggest button,
+  .pdv-qcard-name { font-size: 15px; }
+  .pdv-hit-name, .pdv-line-name { white-space: normal; overflow-wrap: anywhere; }
+  .bsm, .subtabs button, .valores-toggle, .chip, .pbtn, .pdv-pay-back, .btn.bsm { font-size: 14px; }
+  .sel, .inp-sm, .receber-filtro, .pdv-pay-back { font-size: 14px; }
+  .inp, .sel { font-size: 16px; }
+  .kval { font-size: 22px; }
+  .vendas-placar span { font-size: 13px; }
+  .vendas-placar strong { font-size: 20px; }
+
+  /* barra de abas de baixo */
+  .itab { font-size: 13px; min-height: 54px; gap: 2px; }
+  .ios-tabs { padding-left: 2px; padding-right: 2px; }
+
+  /* pré-visualização do romaneio de carga (só na tela; a impressão não muda) */
+  .rom-preview { font-size: 13.5px; overflow-x: auto; }
+  .rom-kpi span, .rom-tbl th, .rom-sign-line { font-size: 13px; }
+  .rom-tbl { font-size: 13px; min-width: 520px; }
+  .rom-sec-title { font-size: 15px; }
+
+  /* nada estoura para fora da tela */
+  .fbar { min-width: 0; }
+  .nota-valores { flex-wrap: wrap; }
+
+  /* foto do produto */
+  .foto-avancado summary { min-height: 44px; display: flex; align-items: center; font-size: 14px; }
+  .foto-msg { font-size: 13.5px; }
+  .foto-prev { font-size: 13px; }
+}
+
 /* Print: ONLY Half-A4 Horizontal (A5 Landscape: 210mm x 148mm) */
 .print-only { display: none; }
 @page romaneio { size: A4 portrait; margin: 10mm; }

@@ -2059,7 +2059,7 @@
             ${linhas.map((l, idx) => `
               <div class="cheque-row-card" data-chq-idx="${idx}">
                 <div style="display:flex;justify-content:space-between;align-items:center">
-                  <strong style="font-size:12.5px">Cheque ${idx + 1}</strong>
+                  <strong style="font-size:14px">Cheque ${idx + 1}</strong>
                   ${linhas.length > 1 ? `<button type="button" class="btn bs bsm" data-rm-chq-linha="${idx}">Remover</button>` : ''}
                 </div>
                 <div class="fgrid2">
@@ -3004,7 +3004,7 @@
           </div>
           <div style="font-weight:700;font-size:13.5px;margin-top:4px">${esc(prod.nome)}</div>
           <div style="font-family:var(--disp);font-weight:800;font-size:16px;color:var(--red);margin-top:2px">
-            ${fmtMoney(preco)} <span style="font-size:11px;font-weight:600;color:var(--mut)">por ${esc(prod.unidade || 'UN')}${Number(prod.qtd_embalagem) > 1 ? ' (' + prod.qtd_embalagem + ' pçs)' : ''}</span>
+            ${fmtMoney(preco)} <span style="font-size:13px;font-weight:600;color:var(--mut)">por ${esc(prod.unidade || 'UN')}${Number(prod.qtd_embalagem) > 1 ? ' (' + prod.qtd_embalagem + ' pçs)' : ''}</span>
           </div>
           ${existing && !editMode ? `<div class="csub" style="margin-top:2px;color:var(--burg)">Já tem <strong>${fmtInt(existing.qtd)}</strong> no carrinho (vamos somar a nova quantidade).</div>` : ''}
         </div>
@@ -3049,7 +3049,7 @@
             ${[1, 6, 12, 24, 50, 100]
               .map(
                 (n) =>
-                  `<button type="button" class="pbtn" data-aq-set="${n}" style="padding:8px 4px;font-size:12px">${n}${n === 12 ? ' (1dz)' : ''}</button>`
+                  `<button type="button" class="pbtn" data-aq-set="${n}" style="padding:8px 4px;font-size:14px">${n}${n === 12 ? ' (1dz)' : ''}</button>`
               )
               .join('')}
           </div>
@@ -3771,7 +3771,7 @@
               Criar meu acesso
             </button>
           </form>
-          <p style="font-size:11px;color:var(--mut);text-align:center">
+          <p style="font-size:13px;color:var(--mut);text-align:center">
             Depois de criar, o dono libera a sua entrada no painel.
           </p>
           <button type="button" class="btn bs bblock" id="btnJaTenhoAcesso">Já tenho acesso</button>
@@ -3790,7 +3790,7 @@
               Entrar no painel
             </button>
           </form>
-          <p style="font-size:11px;color:var(--mut);text-align:center">
+          <p style="font-size:13px;color:var(--mut);text-align:center">
             O dono cadastra os acessos à equipe.
           </p>
           ${S.conviteCodigo ? '<button type="button" class="btn bs bblock" id="btnVoltarConvite">Criar meu acesso</button>' : ''}
@@ -4170,7 +4170,7 @@
     const avulsoHtml = rawQ
       ? `<button type="button" class="cli-picker-item" id="btnPickCliAvulso" style="border-top:1px solid var(--bd);margin-top:4px;padding-top:10px">
           <div style="min-width:0;flex:1">
-            <div style="font-weight:700;font-size:12.5px;color:var(--burg)">Usar nome avulso: "${esc(rawQ)}"</div>
+            <div style="font-weight:700;font-size:14px;color:var(--burg)">Usar nome avulso: "${esc(rawQ)}"</div>
             <div class="csub">Venda à vista sem vincular cadastro</div>
           </div>
           <span class="bdg b-n">Avulso</span>
@@ -4559,7 +4559,7 @@
                     ${
                       S.pdvPrazoMode === 'custom'
                         ? `<div style="display:flex;align-items:center;gap:7px;margin-top:7px">
-                            <span style="font-size:12px;font-weight:600">Dias</span>
+                            <span style="font-size:13px;font-weight:600">Dias</span>
                             <input class="inp inp-sm" id="pdvPrazoCustomInp" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${esc(String(S.pdvPrazoCustom))}" style="width:90px" />
                           </div>`
                         : ''
@@ -5532,10 +5532,10 @@
                   <div class="csub">Cód. ${esc(it.codigo)}</div>
                 </div>
                 <div class="fbar">
-                  <label style="font-size:11px">Qtd
+                  <label style="font-size:13px">Qtd
                     <input class="inp inp-sm" style="width:72px" type="number" min="1" step="1" data-ent-qtd="${idx}" value="${it.qtd}" />
                   </label>
-                  <label style="font-size:11px">Custo un. (R$)
+                  <label style="font-size:13px">Custo un. (R$)
                     <input class="inp inp-sm" style="width:94px" type="number" min="0" step="0.01" data-ent-custo="${idx}" value="${Number(it.custo_unitario).toFixed(2)}" />
                   </label>
                   <strong>${fmtMoney(Number(it.qtd) * Number(it.custo_unitario))}</strong>
@@ -7074,7 +7074,7 @@
             </div>
             <div class="csub">${esc(rota.dia_semana || 'Sob demanda')} · ${m.paradas.length} ${m.paradas.length === 1 ? 'parada' : 'paradas'} (${esc(m.paradas.map((p) => p.nome).slice(0, 3).join(' → ') || 'sem paradas')})</div>
             <div>
-              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
                 <span>Carga: <strong>${valorFinanceiro(m.valorAcumulado)}</strong></span>
                 <span class="csub">Meta ${valorFinanceiro(m.meta)} (${m.pct}%)</span>
               </div>
@@ -7260,7 +7260,7 @@
                             <div class="csub">${esc(c.cidade || 'Sem cidade')}${temWpp ? ' · ' + esc(c.whatsapp || c.telefone) : ' · Sem WhatsApp'}</div>
                             ${sm.paradas.length ? `
                               <div style="margin-top:5px">
-                                <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:12px" data-cli-parada="${c.id}">
+                                <select class="inp inp-sm" style="max-width:210px;min-height:28px;font-size:13px" data-cli-parada="${c.id}">
                                   <option value="">Parada não definida</option>
                                   ${sm.paradas.map((p) => `<option value="${esc(p.nome)}" ${c.rota_parada === p.nome ? 'selected' : ''}>Parada: ${esc(p.nome)}</option>`).join('')}
                                 </select>
