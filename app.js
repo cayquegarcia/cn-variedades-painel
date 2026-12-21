@@ -1296,7 +1296,7 @@
       const vendaId = nota ? nota.id : null;
       const empresaId = nota ? nota.empresa_id || null : empresaSel || null;
       if (!vendaId && !clienteId) {
-        toast('Escolha uma nota para dar baixa.');
+        toast('Escolha uma nota para registrar o pagamento.');
         return;
       }
       if (forma.value === 'Cheque') {
@@ -2191,7 +2191,7 @@
     openModal(`
       <div class="chead">
         <div>
-          <div class="ctitle">Dar baixa parcial ou total</div>
+          <div class="ctitle">Registrar pagamento parcial ou total</div>
           <div class="csub">${esc(conta.fornecedor)} · ${esc(conta.descricao || 'Conta a pagar')}</div>
         </div>
         <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
@@ -2310,7 +2310,7 @@
           : `Baixa parcial registrada! Saldo restante: ${fmtMoney(data?.saldo_restante || 0)}`);
         await loadAllData({ silencioso: true });
       } catch (err) {
-        toast(`Erro ao dar baixa: ${err.message}`);
+        toast(`Erro ao registrar pagamento: ${err.message}`);
         btn.disabled = false;
         btn.textContent = 'Confirmar baixa';
       }
@@ -2345,7 +2345,7 @@
           </div>
           <div class="fbar" style="justify-content:flex-end;margin-top:4px">
             <button type="button" class="btn bs" data-close-modal>Cancelar</button>
-            <button type="submit" class="btn bp" id="btnConfirmVincChq">Vincular e dar baixa</button>
+            <button type="submit" class="btn bp" id="btnConfirmVincChq">Vincular e registrar pagamento</button>
           </div>
         </form>` : `
         <div class="empty">Nenhuma conta aberta de fornecedor para vincular. Lance uma entrada de mercadoria ou conta a pagar primeiro.</div>
@@ -3568,7 +3568,7 @@
           <div class="auth-head">
             <img src="${LOGO_URL}" alt="CN Variedades" />
             <h1>Painel CN Variedades</h1>
-            <p>Vendas, Clientes, Estoque (311 produtos reais) e Financeiro</p>
+            <p>Vendas, Clientes, Estoque e Financeiro</p>
           </div>
           ${S.authMsg ? `<div class="auth-msg ${S.authMsg.kind}">${esc(S.authMsg.text)}</div>` : ''}
           ${S.conviteCodigo && S.authModo === 'convite' ? `
@@ -3855,7 +3855,7 @@
           <button type="button" class="dash-shortcut dash-shortcut-sale" data-go-tab="pdv">
             <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.pdv}</span>
             <span class="dash-shortcut-label">Nova venda</span>
-            <span class="dash-shortcut-detail">${S.pdvRascunhos.length ? `${S.pdvRascunhos.length} rascunho(s) salvo(s)` : 'Abrir PDV'}</span>
+            <span class="dash-shortcut-detail">${S.pdvRascunhos.length ? `${S.pdvRascunhos.length} rascunho(s) salvo(s)` : 'Fazer uma venda'}</span>
           </button>
           <button type="button" class="dash-shortcut dash-shortcut-client" id="btnDashNovoCli">
             <span class="dash-shortcut-icon" aria-hidden="true">${ICONS.clientes}</span>
@@ -3915,7 +3915,7 @@
               <div class="ctitle">Últimas vendas</div>
               <div class="csub">Clique em ½ A4 para imprimir ou enviar o PDF no WhatsApp</div>
             </div>
-            <button class="btn bs bsm" data-go-tab="pdv">Abrir PDV</button>
+            <button class="btn bs bsm" data-go-tab="pdv">Fazer uma venda</button>
           </div>
           ${
             vendas.length
@@ -3937,7 +3937,7 @@
                   </div>`
                   )
                   .join('')
-              : `<div class="empty">Nenhuma venda registrada ainda. Clique em <strong>+ Nova venda (PDV)</strong> para lançar o primeiro pedido real!</div>`
+              : `<div class="empty">Nenhuma venda registrada ainda. Clique em <strong>+ Nova venda</strong> para lançar o primeiro pedido real!</div>`
           }
         </div>
 
@@ -4702,7 +4702,7 @@
                 </div>
                 <div class="fbar">
                   ${valoresNotaHtml(v)}
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Dar baixa</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${cli.id}">Registrar pagamento</button>
                   ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
               </div>`;
@@ -4805,7 +4805,7 @@
         ${isGestao() && (creditosCli.length || movCreditoCli.length) ? `
         <details class="cli-valores cli-credito">
           <summary>Crédito do cliente: ${creditosCli.length ? creditosCli.map((c) => `${esc(nomeEmpresa(c.empresa_id))} <strong>${fmtMoney(c.saldo)}</strong>`).join(' · ') : 'sem saldo'}</summary>
-          <div class="csub" style="margin:6px 0">Sobra de pagamentos acima da dívida, separada por empresa. Por enquanto fica só registrada (ainda não é usada no PDV).</div>
+          <div class="csub" style="margin:6px 0">Sobra de pagamentos acima da dívida, separada por empresa. Por enquanto fica só registrada (ainda não é usada nas vendas).</div>
           ${movCreditoCli.length ? movCreditoCli.map((m) => `
             <div class="lrow">
               <div>
@@ -5248,7 +5248,7 @@
                       <div class="fbar">
                         <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
                         <strong>${valorFinanceiro(rest > 0 ? rest : c.valor)}</strong>
-                        ${c.status !== 'Paga' ? `<button type="button" class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
+                        ${c.status !== 'Paga' ? `<button type="button" class="btn bp bsm" data-baixa-cp="${c.id}">Registrar pagamento</button>` : ''}
                       </div>
                     </div>`;
                 }).join('') : '<div class="empty" style="padding:14px">Nenhuma conta lançada para este fornecedor. Use <strong>+ Nova entrada</strong> para dar entrada em mercadoria.</div>'}
@@ -5809,7 +5809,7 @@
                 <div class="fbar">
                   ${valoresNotaHtml(v, valorFinanceiro)}
                   ${wppCli ? `<a class="btn bs bsm" href="https://wa.me/55${esc(wppCli)}?text=${encodeURIComponent(msgCob)}" target="_blank" rel="noopener" title="Enviar lembrete no WhatsApp">Cobrar WPP</a>` : ''}
-                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Dar baixa</button>
+                  <button class="btn bwa bsm" data-pay-venda="${v.id}" data-pay-cli="${v.cliente_ref_id || ''}">Registrar pagamento</button>
                   ${v.origem !== 'saldo_anterior' ? `<button class="btn bs bsm" data-receipt="${v.id}">½ A4</button>` : ''}
                   ${isGestao() ? `<button class="btn bs bsm btn-cancel-inline" data-cancel-venda="${v.id}">Cancelar</button>` : ''}
                 </div>
@@ -5841,7 +5841,7 @@
                   </div>
                   <strong style="color:var(--g);font-size:15px">${valorFinanceiro(info.total)}</strong>
                 </div>`).join('')
-            : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você der baixa em uma venda a prazo, o banco aparece aqui.</div>'}
+            : '<div class="empty">Nenhum depósito bancário registrado ainda. Quando você registrar o pagamento de uma venda a prazo, o banco aparece aqui.</div>'}
         </div>`;
     } else if (S.finSubTab === 'integracoes') {
       body = `
@@ -5911,7 +5911,7 @@
                   <div class="fbar">
                     <span class="bdg ${c.status === 'Paga' ? 'b-g' : c.status === 'Parcial' ? 'b-o' : 'b-a'}">${esc(c.status)}</span>
                     <strong>${valorFinanceiro(c.status === 'Paga' ? c.valor : rest)}</strong>
-                    ${c.status !== 'Paga' ? `<button class="btn bp bsm" data-baixa-cp="${c.id}">Dar baixa</button>` : ''}
+                    ${c.status !== 'Paga' ? `<button class="btn bp bsm" data-baixa-cp="${c.id}">Registrar pagamento</button>` : ''}
                   </div>
                 </div>`;
                 })
@@ -6857,7 +6857,7 @@
         <div class="chead">
           <div>
             <h2 class="ctitle">Rotas e liberação do caminhão</h2>
-            <div class="csub">Gerencie paradas, clientes da rota, gatilho de viabilidade e avisos no WhatsApp</div>
+            <div class="csub">Gerencie paradas, clientes da rota, a meta para o caminhão sair e os avisos no WhatsApp</div>
           </div>
           <div class="fbar">
             ${renderValoresToggle()}
@@ -7157,14 +7157,22 @@
   }
 
   // ---------- Main Shell Render ----------
+  // Subtítulo da aba Produtos: conta os produtos que de fato foram carregados (nunca um número fixo)
+  function subtituloProdutos() {
+    const n = Array.isArray(S.produtos) ? S.produtos.length : 0;
+    if (S.loading) return 'Carregando produtos...';
+    if (!n) return 'Nenhum produto cadastrado ainda';
+    return `${fmtInt(n)} ${n === 1 ? 'produto cadastrado' : 'produtos cadastrados'}`;
+  }
+
   const NAV_ITEMS = [
     { id: 'dash', label: 'Visão Geral', short: 'Início', title: 'Painel CN Variedades', sub: 'Resumo em tempo real da operação' },
-    { id: 'pdv', label: 'Vender (PDV)', short: 'Vender', title: 'Vender (PDV)', sub: 'Preencha o cliente, lance os produtos e finalize em segundos' },
+    { id: 'pdv', label: 'Vender', short: 'Vender', title: 'Vender', sub: 'Preencha o cliente, lance os produtos e finalize em segundos' },
     { id: 'clientes', label: 'Clientes', title: 'Clientes e Crédito', sub: 'Área completa do cliente, compras, bancos e cadastro CPF/CNPJ' },
-    { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: '311 itens reais sincronizados do catálogo' },
+    { id: 'produtos', label: 'Produtos', title: 'Produtos e Estoque', sub: () => subtituloProdutos() },
     { id: 'fin', label: 'Financeiro', title: 'Financeiro da Empresa', sub: 'Caixa do dia, contas a receber, contas a pagar, cheques e Pix' },
     { id: 'fornecedores', label: 'Fornecedores', title: 'Fornecedores e Compras', sub: 'Cadastro de fornecedores, entradas de mercadoria e baixas' },
-    { id: 'rotas', label: 'Rotas', title: 'Rotas e Caminhão', sub: 'Paradas, clientes da rota, gatilho do caminhão e aviso no WhatsApp' },
+    { id: 'rotas', label: 'Rotas', title: 'Rotas e Caminhão', sub: 'Paradas, clientes da rota, aviso de que o caminhão saiu e mensagens no WhatsApp' },
     { id: 'wpp', label: 'WhatsApp', title: 'WhatsApp e Automações', sub: 'Resumo diário das 18h e avisos automáticos' },
     { id: 'equipe', label: 'Equipe', title: 'Equipe e metas', sub: 'Desempenho diário e acesso da equipe' },
   ];
@@ -7355,7 +7363,7 @@
           <header class="tbar">
             <div>
               <h1>${cur.title}</h1>
-              <div class="sub">${cur.sub}</div>
+              <div class="sub">${typeof cur.sub === 'function' ? cur.sub() : cur.sub}</div>
             </div>
             <div class="tact">
               <label class="sel-wrap" title="Filtrar por empresa">${ICONS.store}<select class="sel" id="selEmpresa" aria-label="Empresa">${empOptions}</select></label>
@@ -8096,7 +8104,7 @@
         if (v?.cliente_ref_id) S.pdvClientId = v.cliente_ref_id;
         S.tab = 'pdv';
         carregarPrecosCliente(true);
-        toast('Itens carregados no PDV!');
+        toast('Itens carregados na venda!');
         render();
       });
     });
