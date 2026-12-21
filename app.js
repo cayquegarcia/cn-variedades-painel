@@ -4685,10 +4685,15 @@
     const movCreditoCli = (S.creditoMovimentos || []).filter((m) => m.cliente_ref_id === cli.id);
 
     const phoneDigits = onlyDigits(cli.whatsapp || cli.telefone || '');
-    // Cobrar no WhatsApp: só com nota em aberto. Sem número cadastrado, o botão avisa por toast.
+    // Gestão: "Cobrar no WhatsApp" com as notas (só com nota em aberto; sem número, avisa por toast).
+    // Demais papéis (as notas podem vir incompletas): botão simples de antes, com o texto de antes.
     const waCobranca = phoneDigits && abertasCli.length
       ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(montarTextoCobranca(cli, abertasCli))}`
       : '';
+    const cobrancaTxt = `Olá ${cli.nome}, aqui é da CN Variedades! Passando para lembrar do saldo em aberto de ${fmtMoney(usado)}. Se precisar de segunda via ou chave Pix, é só avisar!`;
+    const waCobrancaSimples = phoneDigits
+      ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(cobrancaTxt)}`
+      : `https://wa.me/?text=${encodeURIComponent(cobrancaTxt)}`;
 
     let tabBody = '';
     if (S.cliSubTab === 'compras') {
@@ -4822,7 +4827,9 @@
           <button class="btn bp" id="btnVenderParaCli" data-cid="${cli.id}">+ Vender para este cliente</button>
           <button class="btn bwa" id="btnPagAvulsoCli" data-cid="${cli.id}">Registrar pagamento</button>
           ${isGestao() ? `<button class="btn bs" id="btnSaldoCli" data-cid="${cli.id}">+ Saldo anterior</button>` : ''}
-          ${abertasCli.length
+          ${!isGestao()
+            ? `<a class="btn bs" href="${waCobrancaSimples}" target="_blank" rel="noopener">WhatsApp</a>`
+            : abertasCli.length
             ? (waCobranca
               ? `<a class="btn bwa" id="btnCobrarWppCli" href="${waCobranca}" target="_blank" rel="noopener">Cobrar no WhatsApp</a>`
               : '<button type="button" class="btn bwa" id="btnCobrarWppCli" data-sem-wpp="1">Cobrar no WhatsApp</button>')
