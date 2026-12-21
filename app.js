@@ -124,6 +124,11 @@
     dashMaisVendidos: { itens: [], carregando: false, erro: false },
     dashMargemDias: 30, // 1 | 7 | 30 | 90 | 0
     dashMargem: { dados: null, carregando: false, erro: false },
+    // Cartão "Contas vencidas" do Início (só gestão)
+    vencFiltro: 'todas', // todas | 60 | 30 | 15 | hoje | periodo
+    vencDe: '',
+    vencAte: '',
+    vencLimite: 20,
     ultimaCompraByCli: {}, // { [clienteId]: { ultima_compra, total_compras, valor_ultima } }
 
     // Fornecedores, Entrada & Cheques state
@@ -3382,6 +3387,97 @@
     return e ? e.nome_fantasia || e.razao_social || 'Empresa' : 'Sem empresa';
   }
 
+  // ---------- Contas vencidas no Início: filtros por dias e adiamento (ajudantes puros) ----------
+  const VENC_FILTROS = [
+    { id: 'todas', lbl: 'Todas' },
+    { id: '60', lbl: '60+ dias' },
+    { id: '30', lbl: '30+ dias' },
+    { id: '15', lbl: '15+ dias' },
+    { id: 'hoje', lbl: 'Vencem hoje' },
+    { id: 'periodo', lbl: 'Outro período' },
+  ];
+  const VENC_PAGINA = 20;
+  const ADIAR_MAX_DIAS = 730; // teto de sanidade (pega ano digitado errado); o banco confere o mesmo
+
+  function dataIsoValida(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!m) return false;
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+  }
+
+  function somarDiasIso(iso, dias) {
+    const [a, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+    return new Date(Date.UTC(a, m - 1, d + Number(dias || 0))).toISOString().slice(0, 10);
+  }
+
+  // Dias de a até b (b - a), em datas AAAA-MM-DD
+  function diasEntreIso(a, b) {
+    const pa = String(a).slice(0, 10).split('-').map(Number);
+    const pb = String(b).slice(0, 10).split('-').map(Number);
+    return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+  }
+
+  // Quantos dias a nota está atrasada (negativo = ainda vai vencer)
+  function atrasoEmDias(v, hojeIso) {
+    return v && v.data_vencimento ? diasEntreIso(v.data_vencimento, hojeIso) : 0;
+  }
+
+  function textoAtraso(dias) {
+    if (dias > 1) return `há ${dias} dias`;
+    if (dias === 1) return 'há 1 dia';
+    if (dias === 0) return 'vence hoje';
+    if (dias === -1) return 'vence amanhã';
+    return `vence em ${-dias} dias`;
+  }
+
+  // Notas abertas, com valor que falta e vencimento, da mais antiga para a mais nova.
+  //  todas: já vencidas · 60/30/15: atrasadas há N dias ou mais · hoje: vencimento hoje
+  //  periodo: vencimento entre "de" e "até" (qualquer um dos dois pode ficar vazio)
+  function filtrarContasVencidas(vendas, filtro, hojeIso, { empresaId = null, de = '', ate = '' } = {}) {
+    if (filtro === 'periodo' && de && ate && de > ate) return [];
+    return (vendas || [])
+      .filter((v) => {
+        if (!v || !vendaAberta(v) || vendaRestante(v) <= 0 || !v.data_vencimento) return false;
+        if (empresaId && v.empresa_id !== empresaId) return false;
+        const venc = String(v.data_vencimento).slice(0, 10);
+        const atraso = diasEntreIso(venc, hojeIso);
+        if (filtro === 'hoje') return atraso === 0;
+        if (filtro === 'periodo') return (!de || venc >= de) && (!ate || venc <= ate);
+        if (filtro === 'todas') return atraso > 0;
+        const n = Number(filtro);
+        return atraso > 0 && atraso >= n;
+      })
+      .sort((a, b) =>
+        String(a.data_vencimento).localeCompare(String(b.data_vencimento))
+        || String(a.fechada_em || '').localeCompare(String(b.fechada_em || ''))
+        || String(a.id).localeCompare(String(b.id)));
+  }
+
+  // Nova data do adiamento: soma os dias ao MAIOR entre o vencimento atual e hoje
+  function novaDataAdiamento(vencIso, hojeIso, dias) {
+    const venc = String(vencIso).slice(0, 10);
+    return somarDiasIso(venc > hojeIso ? venc : hojeIso, dias);
+  }
+
+  // '' = data boa; senão a frase de erro (mesmas regras do banco)
+  function erroNovaDataAdiamento(vencIso, hojeIso, novaIso) {
+    if (!novaIso) return 'Escolha a nova data.';
+    if (!dataIsoValida(novaIso)) return 'Data inválida.';
+    if (novaIso < hojeIso) return 'A nova data não pode ser no passado.';
+    if (novaIso <= String(vencIso).slice(0, 10)) return `A nova data precisa ser depois do vencimento atual (${fmtDateBr(vencIso)}).`;
+    if (novaIso > somarDiasIso(hojeIso, ADIAR_MAX_DIAS)) return 'Data muito distante. O máximo é 2 anos a partir de hoje.';
+    return '';
+  }
+
+  // A função do banco ainda não foi criada (PostgREST: PGRST202 / "Could not find the function")
+  function rpcInexistente(err) {
+    const msg = String(err?.message || '');
+    return err?.code === 'PGRST202' || err?.code === '42883'
+      || /could not find the function|function .* does not exist/i.test(msg);
+  }
+  // ---------- fim: contas vencidas (ajudantes puros) ----------
+
   // UUID para a chave de idempotência (evita baixa duplicada em clique duplo / rede lenta)
   function novaChaveIdempotencia() {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -3840,6 +3936,209 @@
       </section>`;
   }
 
+  // ---------- Cartão "Contas vencidas" do Início (só gestão) ----------
+  function empresaReceberAtiva() {
+    // Mesma regra da tela Receber: "Todas as empresas" = sem filtro
+    return S.empresaFilter !== 'ALL' && S.empresas.some((e) => e.id === S.empresaFilter) ? S.empresaFilter : null;
+  }
+
+  function renderDashVencidasCard() {
+    if (!isGestao()) return '';
+    const hoje = addDaysIso(0);
+    const empresaId = empresaReceberAtiva();
+    const filtro = VENC_FILTROS.some((f) => f.id === S.vencFiltro) ? S.vencFiltro : 'todas';
+    const opcoes = { empresaId, de: S.vencDe, ate: S.vencAte };
+    const base = S.vendasReceber || [];
+    const lista = filtrarContasVencidas(base, filtro, hoje, opcoes);
+    const total = centavos(lista.reduce((t, v) => t + vendaRestante(v), 0));
+    const limite = Math.max(VENC_PAGINA, Number(S.vencLimite) || VENC_PAGINA);
+    const visiveis = lista.slice(0, limite);
+    const periodoInvertido = filtro === 'periodo' && S.vencDe && S.vencAte && S.vencDe > S.vencAte;
+
+    const chips = VENC_FILTROS.map((f) => {
+      // "Outro período" só mostra a quantidade depois de escolhido (antes não há intervalo)
+      const qtd = f.id === 'periodo' && filtro !== 'periodo' ? null : filtrarContasVencidas(base, f.id, hoje, opcoes).length;
+      return `<button type="button" class="venc-chip" data-venc-filtro="${f.id}" aria-pressed="${f.id === filtro}">${f.lbl}${qtd === null ? '' : ` <small>(${qtd})</small>`}</button>`;
+    }).join('');
+
+    const linhas = visiveis.map((v) => {
+      const dias = atrasoEmDias(v, hoje);
+      const cli = S.clientes.find((c) => c.id === v.cliente_ref_id);
+      const fone = onlyDigits(cli?.whatsapp || cli?.telefone || '').replace(/^55/, '');
+      const href = fone
+        ? `https://wa.me/55${fone}?text=${encodeURIComponent(montarTextoCobranca({ nome: v.cliente_nome }, [v]))}`
+        : '';
+      const cobrar = href
+        ? `<a class="btn bs bsm" href="${esc(href)}" target="_blank" rel="noopener" title="Enviar lembrete no WhatsApp">Cobrar WPP</a>`
+        : '<button type="button" class="btn bs bsm" data-venc-sem-wpp="1">Cobrar WPP</button>';
+      return `
+        <div class="lrow venc-row">
+          <div class="venc-info">
+            <div class="venc-cli">${esc(v.cliente_nome)}</div>
+            <div class="venc-sub">
+              Nota ${esc(v.numero_pedido)} · Vencimento ${fmtDateBr(v.data_vencimento)}
+              <span class="bdg ${dias > 0 ? 'b-r' : 'b-a'}">${textoAtraso(dias)}</span>${seloParcial(v)}${!empresaId && S.empresas.length > 1 ? ` · ${esc(nomeEmpresa(v.empresa_id))}` : ''}
+            </div>
+          </div>
+          <div class="venc-valor">${valoresNotaHtml(v, valorFinanceiro)}</div>
+          <div class="fbar venc-acoes">
+            ${cobrar}
+            <button type="button" class="btn bs bsm" data-venc-adiar="${esc(v.id)}">Adiar</button>
+          </div>
+        </div>`;
+    }).join('');
+
+    const vazio = periodoInvertido
+      ? 'A data "de" é depois da data "até". Ajuste as datas.'
+      : 'Nenhuma conta vencida nesse filtro';
+
+    return `
+      <section class="card venc-card" aria-labelledby="vencTitulo">
+        <div class="chead">
+          <div>
+            <h2 class="ctitle" id="vencTitulo">Contas vencidas</h2>
+            <div class="csub venc-csub">Notas em aberto, da mais antiga para a mais nova${empresaId ? ` · só ${esc(nomeEmpresa(empresaId))}` : ''}</div>
+          </div>
+          <button type="button" class="btn bs bsm" id="btnVencVerReceber">Ver em Receber</button>
+        </div>
+        <div class="venc-chips" role="group" aria-label="Tempo de vencimento">${chips}</div>
+        ${filtro === 'periodo' ? `
+        <div class="venc-periodo">
+          <div class="field"><label for="vencDe">Vencimento de</label><input class="inp" type="date" id="vencDe" value="${esc(S.vencDe)}" /></div>
+          <div class="field"><label for="vencAte">até</label><input class="inp" type="date" id="vencAte" value="${esc(S.vencAte)}" /></div>
+        </div>` : ''}
+        <div class="venc-resumo">
+          <div><span class="venc-resumo-lbl">Falta receber</span><strong class="venc-resumo-val">${valorFinanceiro(total)}</strong></div>
+          <div><span class="venc-resumo-lbl">Notas</span><strong class="venc-resumo-val">${lista.length}</strong></div>
+        </div>
+        ${lista.length ? linhas : `<div class="empty venc-vazio">${vazio}</div>`}
+        ${lista.length > visiveis.length ? `
+        <div class="venc-mais">
+          <span class="venc-sub">Mostrando ${visiveis.length} de ${lista.length}</span>
+          <button type="button" class="btn bs bsm" id="btnVencVerMais">Ver mais (+${VENC_PAGINA})</button>
+        </div>` : ''}
+      </section>`;
+  }
+
+  function openAdiarVencimentoModal(vendaId) {
+    if (!isGestao()) return;
+    const v = (S.vendasReceber || []).find((x) => x.id === vendaId);
+    if (!v || !vendaAberta(v) || vendaRestante(v) <= 0 || !v.data_vencimento) {
+      toast('Esta nota não está mais em aberto. Atualize a tela.');
+      return;
+    }
+    const hoje = addDaysIso(0);
+    const venc = String(v.data_vencimento).slice(0, 10);
+    const minimo = (() => { const dia = somarDiasIso(venc, 1); return dia > hoje ? dia : hoje; })();
+    let nova = '';
+    let enviando = false;
+
+    openModal(`
+      <div class="adv-modal">
+        <div class="chead">
+          <div>
+            <h2 class="ctitle">Adiar vencimento</h2>
+            <div class="csub">Dê mais prazo para o cliente pagar</div>
+          </div>
+          <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+        </div>
+        <div class="adv-nota">
+          <div><span>Cliente</span><strong>${esc(v.cliente_nome)}</strong></div>
+          <div><span>Nota</span><strong>${esc(v.numero_pedido)}</strong></div>
+          <div><span>Falta pagar</span><strong>${valorFinanceiro(vendaRestante(v))}</strong></div>
+          <div><span>Vencimento atual</span><strong>${fmtDateBr(venc)}</strong></div>
+        </div>
+        <form id="frmAdiar" class="adv-form" novalidate>
+          <div class="field">
+            <span class="adv-rotulo" id="advRotuloDias">Adiar por quanto tempo?</span>
+            <div class="adv-atalhos" role="group" aria-labelledby="advRotuloDias">
+              ${[7, 15, 30].map((n) => `<button type="button" class="venc-chip" data-adv-dias="${n}" aria-pressed="false">+${n} dias</button>`).join('')}
+            </div>
+            <div class="adv-dica">Os dias são somados ao vencimento atual da nota ou a hoje, o que for mais tarde.</div>
+          </div>
+          <div class="field">
+            <label for="advData">Ou escolha outra data</label>
+            <input class="inp" type="date" id="advData" min="${minimo}" />
+          </div>
+          <div class="adv-nova" id="advNova" aria-live="polite">Nova data: —</div>
+          <div class="field">
+            <label for="advMotivo">Motivo (opcional)</label>
+            <input class="inp" id="advMotivo" maxlength="300" autocomplete="off" placeholder="Ex.: cliente pediu mais uns dias" />
+          </div>
+          <div class="adv-erro" id="advErro" role="alert" hidden></div>
+          <div class="fbar adv-botoes">
+            <button type="button" class="btn bs" data-close-modal>Voltar</button>
+            <button type="submit" class="btn bp" id="btnAdvConfirmar" disabled>Confirmar adiamento</button>
+          </div>
+        </form>
+      </div>
+    `);
+
+    const campo = $('#advData');
+    const rotuloNova = $('#advNova');
+    const botao = $('#btnAdvConfirmar');
+    const caixaErro = $('#advErro');
+    const mostrarErro = (txt) => { caixaErro.textContent = txt; caixaErro.hidden = !txt; };
+
+    const atualizar = () => {
+      const erro = nova ? erroNovaDataAdiamento(venc, hoje, nova) : '';
+      document.querySelectorAll('[data-adv-dias]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(Boolean(nova) && !erro && nova === novaDataAdiamento(venc, hoje, Number(b.dataset.advDias))));
+      });
+      rotuloNova.classList.toggle('adv-nova-erro', Boolean(erro));
+      rotuloNova.textContent = !nova ? 'Nova data: —' : erro || `Nova data: ${fmtDateBr(nova)}`;
+      botao.disabled = enviando || !nova || Boolean(erro);
+    };
+
+    document.querySelectorAll('[data-adv-dias]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (enviando) return;
+        mostrarErro('');
+        nova = novaDataAdiamento(venc, hoje, Number(b.dataset.advDias));
+        campo.value = nova;
+        atualizar();
+      });
+    });
+    campo.addEventListener('input', () => {
+      if (enviando) return;
+      mostrarErro('');
+      nova = campo.value; // vazio enquanto a data está incompleta
+      atualizar();
+    });
+
+    $('#frmAdiar').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (enviando || !nova || erroNovaDataAdiamento(venc, hoje, nova)) return;
+      enviando = true;
+      mostrarErro('');
+      botao.disabled = true;
+      botao.textContent = 'Adiando...';
+      try {
+        const { data, error } = await sb.rpc('adiar_vencimento_cn', {
+          p_venda_id: v.id,
+          p_nova_data: nova,
+          p_motivo: ($('#advMotivo').value || '').trim(),
+        });
+        if (error) throw error;
+        const novaGravada = String(data?.data_vencimento || nova).slice(0, 10);
+        closeModal();
+        toast(`Vencimento adiado para ${fmtDateBr(novaGravada)}`);
+        await loadAllData({ silencioso: true });
+      } catch (err) {
+        console.error(err);
+        enviando = false;
+        const msg = rpcInexistente(err)
+          ? 'O adiamento de vencimento ainda não foi ativado no sistema. Avise o suporte.'
+          : `Não foi possível adiar: ${err?.message || 'tente de novo'}`;
+        mostrarErro(msg);
+        toast(msg);
+        botao.textContent = 'Confirmar adiamento';
+        atualizar();
+      }
+    });
+    atualizar();
+  }
+
   function renderDash() {
     const vendas =
       S.empresaFilter === 'ALL'
@@ -3949,6 +4248,8 @@
         </div>
       </div>
       </section>
+
+      ${renderDashVencidasCard()}
 
       ${renderDashMargemCard()}
 
@@ -7695,6 +7996,42 @@
         S.selectedRotaId = b.dataset.openRotaDash;
         goTab('rotas');
       });
+    });
+    // Cartão "Contas vencidas" (Início)
+    document.querySelectorAll('[data-venc-filtro]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.vencFiltro = b.dataset.vencFiltro;
+        S.vencLimite = VENC_PAGINA;
+        if (S.vencFiltro === 'periodo' && !S.vencDe && !S.vencAte) {
+          S.vencAte = addDaysIso(0);
+          S.vencDe = addDaysIso(-30);
+        }
+        render();
+        $(`[data-venc-filtro="${S.vencFiltro}"]`)?.focus();
+      });
+    });
+    ['vencDe', 'vencAte'].forEach((id) => {
+      $('#' + id)?.addEventListener('change', (e) => {
+        if (id === 'vencDe') S.vencDe = e.target.value;
+        else S.vencAte = e.target.value;
+        S.vencLimite = VENC_PAGINA;
+        render({ id });
+      });
+    });
+    $('#btnVencVerMais')?.addEventListener('click', () => {
+      S.vencLimite = (Number(S.vencLimite) || VENC_PAGINA) + VENC_PAGINA;
+      render({ id: 'btnVencVerMais' });
+    });
+    $('#btnVencVerReceber')?.addEventListener('click', () => {
+      S.finSubTab = 'receber';
+      S.finPrazo = 'vencidos';
+      goTab('fin');
+    });
+    document.querySelectorAll('[data-venc-sem-wpp]').forEach((b) => {
+      b.addEventListener('click', () => toast('Cliente sem WhatsApp cadastrado'));
+    });
+    document.querySelectorAll('[data-venc-adiar]').forEach((b) => {
+      b.addEventListener('click', () => openAdiarVencimentoModal(b.dataset.vencAdiar));
     });
     $('#btnDashNovoCli')?.addEventListener('click', () =>
       openNewClientModal((c) => {
