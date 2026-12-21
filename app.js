@@ -854,6 +854,17 @@
       ? `https://wa.me/55${phoneDigits.replace(/^55/, '')}?text=${encodeURIComponent(waText)}`
       : `https://wa.me/?text=${encodeURIComponent(waText)}`;
 
+    // Botão "Mandar notinha ao cliente": só com venda gravada (id + número do pedido).
+    const podeCompartilhar = !!(venda.id && venda.numero_pedido);
+    const nomeArquivoPdf = `CN-${venda.numero_pedido}.pdf`;
+    const opcoesPdf = {
+      margin: 6,
+      filename: nomeArquivoPdf,
+      image: { type: 'jpeg', quality: 0.96 },
+      html2canvas: { scale: 2, useCORS: true },
+      jsPDF: { unit: 'mm', format: 'a5', orientation: 'landscape' },
+    };
+
     openModal(`
       <div class="chead">
         <div>
@@ -866,6 +877,7 @@
       ${buildReceiptHtml(venda)}
 
       <div class="fbar" style="margin-top:12px">
+        ${podeCompartilhar ? `<button class="btn bwa btn-share-a5" id="btnShareA5" disabled>Preparando notinha...</button>` : ''}
         <button class="btn bp" id="btnPrintA5">Imprimir ½ A4 horizontal</button>
         <button class="btn bbl" id="btnPdfA5">Baixar PDF (para WhatsApp)</button>
         <a class="btn bwa" href="${waUrl}" target="_blank" rel="noopener">Enviar no WhatsApp</a>
@@ -888,13 +900,7 @@
       if (!sheet) return;
       if (typeof window.html2pdf === 'function') {
         toast('Gerando PDF ½ A4 horizontal...');
-        const opt = {
-          margin: 6,
-          filename: `CN-${venda.numero_pedido}.pdf`,
-          image: { type: 'jpeg', quality: 0.96 },
-          html2canvas: { scale: 2, useCORS: true },
-          jsPDF: { unit: 'mm', format: 'a5', orientation: 'landscape' },
-        };
+        const opt = opcoesPdf;
         try {
           await window.html2pdf().set(opt).from(sheet).save();
           toast(`PDF CN-${venda.numero_pedido}.pdf baixado! Anexe no WhatsApp do cliente.`);
@@ -914,6 +920,128 @@
         toast('Texto do pedido copiado!');
       } catch {
         toast('Não foi possível copiar automaticamente.');
+      }
+    });
+
+    // ---- "Mandar notinha ao cliente": PDF pré-gerado em segundo plano + compartilhar do celular ----
+    // O PDF é gerado UMA vez, assim que a janela abre. Ao tocar, o compartilhar abre na hora
+    // (iPhone/Safari exige que o share saia logo após o toque). Nada é enviado sozinho.
+    const btnShare = $('#btnShareA5');
+    if (!btnShare) return;
+    const rotuloShare = 'Mandar notinha ao cliente';
+    let estadoShare = 'preparando'; // preparando | pronto | falhou
+    let pdfBlob = null;
+    let pdfFile = null;
+    let janelaFechada = false;
+    modalCleanup = () => {
+      janelaFechada = true;
+      pdfBlob = null;
+      pdfFile = null;
+    };
+    const botaoVivo = () => !janelaFechada && $('#btnShareA5') === btnShare;
+
+    function baixarBlobPdf(blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = nomeArquivoPdf;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    // Plano B (computador, navegador sem suporte, erro): baixa o PDF e abre o WhatsApp com o texto.
+    async function mandarPeloFluxoAntigo() {
+      try {
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      } catch (err) {
+        console.warn('Não abriu o WhatsApp', err);
+      }
+      if (pdfBlob) {
+        try {
+          baixarBlobPdf(pdfBlob);
+          toast('PDF baixado. Anexe no WhatsApp.');
+          return;
+        } catch (err) {
+          console.warn('Não baixou o PDF pré-gerado', err);
+        }
+      }
+      // PDF não ficou pronto: mesmo caminho do botão "Baixar PDF" (inclui o plano de imprimir).
+      $('#btnPdfA5')?.click();
+    }
+
+    function preGerarPdf() {
+      if (typeof window.html2pdf !== 'function') return Promise.reject(new Error('html2pdf indisponível'));
+      const sheet = $('#a5Sheet');
+      if (!sheet) return Promise.reject(new Error('Notinha não encontrada'));
+      const gerar = window.html2pdf().set(opcoesPdf).from(sheet).outputPdf('blob');
+      const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('Tempo esgotado ao gerar o PDF')), 30000));
+      return Promise.race([gerar, limite]);
+    }
+
+    let pdfPronto;
+    try {
+      pdfPronto = preGerarPdf();
+    } catch (err) {
+      pdfPronto = Promise.reject(err);
+    }
+    pdfPronto
+      .then((blob) => {
+        if (!botaoVivo()) return; // janela fechada durante a geração: descarta
+        if (!blob || !blob.size) throw new Error('PDF vazio');
+        pdfBlob = blob;
+        try {
+          pdfFile = new File([blob], nomeArquivoPdf, { type: 'application/pdf' });
+        } catch {
+          pdfFile = null;
+        }
+        estadoShare = 'pronto';
+        btnShare.disabled = false;
+        btnShare.textContent = rotuloShare;
+      })
+      .catch((err) => {
+        console.warn('Pré-geração do PDF falhou', err);
+        if (!botaoVivo()) return;
+        estadoShare = 'falhou';
+        btnShare.disabled = false;
+        btnShare.textContent = rotuloShare;
+      });
+
+    btnShare.addEventListener('click', async () => {
+      if (estadoShare === 'preparando') return;
+      if (btnShare.dataset.ocupado) return;
+      btnShare.dataset.ocupado = '1';
+      try {
+        const podeShareArquivo =
+          estadoShare === 'pronto' &&
+          pdfFile &&
+          typeof navigator.share === 'function' &&
+          typeof navigator.canShare === 'function' &&
+          (() => {
+            try {
+              return !!navigator.canShare({ files: [pdfFile] });
+            } catch {
+              return false;
+            }
+          })();
+        if (podeShareArquivo) {
+          try {
+            await navigator.share({ files: [pdfFile], text: waText, title: `Notinha CN ${venda.numero_pedido}` });
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return; // vendedor cancelou: sem erro
+            console.warn('Compartilhar falhou', err);
+            if (!botaoVivo()) return;
+            toast('Não deu para abrir o compartilhar. Vou baixar o PDF e abrir o WhatsApp.');
+          }
+        }
+        if (!botaoVivo()) return;
+        await mandarPeloFluxoAntigo();
+      } finally {
+        delete btnShare.dataset.ocupado;
       }
     });
   }
