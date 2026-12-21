@@ -1245,3 +1245,6 @@ table { border-collapse: collapse; }
   .rom-print { page: romaneio; }
   .rom-preview { border: none !important; border-radius: 0 !important; padding: 0 !important; }
 }
+
+/* Notinha: botão "Mandar notinha ao cliente" (área de toque grande, letra ≥ 14 px) */
+.btn-share-a5 { flex: 1 1 100%; min-height: 48px; font-size: 15px; font-weight: 700; border-radius: 12px; }
