@@ -7800,7 +7800,10 @@
               ? `Motorista: <strong>${esc(v.motorista || 'não informado')}</strong> · ${esc(v.caminhao || 'caminhão não informado')}`
               : 'Nenhuma viagem aberta. A ficha é pedida na saída do caminhão.'}</div>
           </div>
-          <button type="button" class="btn bs bsm" id="btnViagemFicha">${v ? 'Editar ficha' : 'Abrir ficha da viagem'}</button>
+          <div class="fbar">
+            <button type="button" class="btn bs bsm" id="btnViagemFicha">${v ? 'Editar ficha' : 'Abrir ficha da viagem'}</button>
+            <button type="button" class="btn bs bsm" id="btnViagemLocalizacao">Localização do caminhão</button>
+          </div>
         </div>
         ${v ? `
           <div class="csub">Saída: ${fmtDateBr(v.data_saida)}${v.km_saida != null ? ` · ${fmtInt(v.km_saida)} km` : ''}<br>Volta: ${fmtDateBr(v.data_retorno)}${v.km_retorno != null ? ` · ${fmtInt(v.km_retorno)} km` : ''}</div>
@@ -7858,6 +7861,83 @@
       <div><div class="ctitle">${titulo}</div><div class="csub">${sub}</div></div>
       <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
     </div>`;
+
+  function linkMapaPosicao(texto) {
+    const valor = texto.trim();
+    const coordenadas = valor.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/) ||
+      valor.match(/^([+-]?\d+(?:[.,]\d+)?)\s*;\s*([+-]?\d+(?:[.,]\d+)?)$/);
+    if (coordenadas) {
+      const latitude = Number(coordenadas[1].replace(',', '.'));
+      const longitude = Number(coordenadas[2].replace(',', '.'));
+      if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return '';
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${latitude},${longitude}`)}`;
+    }
+
+    try {
+      const url = new URL(valor);
+      if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+      const caminhoMaps = url.pathname === '/maps' || url.pathname.startsWith('/maps/');
+      const google = ['google.com', 'www.google.com', 'google.com.br', 'www.google.com.br'].includes(url.hostname);
+      const subdominioMaps = ['maps.google.com', 'maps.google.com.br'].includes(url.hostname);
+      const atalhoMaps = url.hostname === 'maps.app.goo.gl' && /^\/[A-Za-z0-9]+\/?$/.test(url.pathname);
+      return ((google && caminhoMaps) || (subdominioMaps && (url.pathname === '/' || caminhoMaps)) ||
+        (url.hostname === 'goo.gl' && url.pathname.startsWith('/maps/')) || atalhoMaps) ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function openViagemLocalizacaoModal(rota) {
+    const caminhao = viagemAberta(rota.id)?.caminhao;
+    const titulo = caminhao ? `${rota.nome} · ${caminhao}` : rota.nome;
+    openModal(`
+      ${cabecalhoModal('Localização do caminhão', esc(titulo))}
+      <form id="frmViagemLocalizacao" class="viagem-form">
+        <div class="field">
+          <label for="vlPosicao">Link do Google Maps ou coordenadas</label>
+          <input class="inp" id="vlPosicao" type="text" maxlength="2048" required autocomplete="off"
+            autocapitalize="none" spellcheck="false" aria-describedby="vlAjuda"
+            placeholder="Ex.: -18.85, -41.94" />
+          <div class="csub" id="vlAjuda">Cole uma posição obtida no rastreador. A posição é informada manualmente.</div>
+        </div>
+        <div class="field">
+          <label for="vlHorario">Data e hora da posição (opcional)</label>
+          <input class="inp" id="vlHorario" type="datetime-local" />
+        </div>
+        <div class="viagem-alerta" id="vlErro" role="alert" hidden></div>
+        <div class="fbar">
+          <button type="submit" class="btn bs" value="maps">Ver no Maps</button>
+          <button type="submit" class="btn bwa" value="whatsapp">Compartilhar no WhatsApp</button>
+        </div>
+        <div class="csub">No WhatsApp, você escolhe a conversa e envia a mensagem.</div>
+      </form>`);
+
+    const campo = $('#vlPosicao');
+    const erro = $('#vlErro');
+    campo.addEventListener('input', () => {
+      campo.removeAttribute('aria-invalid');
+      erro.hidden = true;
+    });
+    $('#frmViagemLocalizacao').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const mapa = linkMapaPosicao(campo.value);
+      if (!mapa) {
+        campo.setAttribute('aria-invalid', 'true');
+        erro.textContent = 'Cole um link do Google Maps ou use latitude e longitude como no exemplo.';
+        erro.hidden = false;
+        campo.focus();
+        return;
+      }
+      if (e.submitter?.value !== 'whatsapp') {
+        window.open(mapa, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const [data, hora] = $('#vlHorario').value.split('T');
+      const leitura = data ? `\nData e hora da posição: ${fmtDateBr(data)} às ${hora}` : '';
+      const texto = `Posição do caminhão · ${titulo}${leitura}\n${mapa}`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, '_blank', 'noopener,noreferrer');
+    });
+  }
 
   // Mantém uma operação por vez; em caso de erro, preserva o formulário para nova tentativa.
   function ligarFormOperacaoRota(seletor, enviar) {
@@ -8139,6 +8219,10 @@
     $('#btnViagemFicha')?.addEventListener('click', () => {
       const r = rotaSelAtual();
       if (r) openViagemFichaModal(r);
+    });
+    $('#btnViagemLocalizacao')?.addEventListener('click', () => {
+      const r = rotaSelAtual();
+      if (r) openViagemLocalizacaoModal(r);
     });
     $('#btnViagemDespesa')?.addEventListener('click', () => {
       const v = viagemAberta(rotaSelAtual()?.id);
