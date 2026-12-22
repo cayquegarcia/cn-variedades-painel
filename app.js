@@ -4549,8 +4549,9 @@
     const vendasAtivas = vendas.filter((v) => v.status !== 'Cancelado' && v.origem !== 'saldo_anterior');
     const vendasHoje = vendasAtivas.filter((v) => isToday(v.fechada_em));
     const totalHoje = vendasHoje.reduce((s, v) => s + Number(v.total || 0), 0);
-    const emAbertoVendas = vendas.filter((v) => v.status === 'Em aberto' || v.status === 'Vencido');
-    const totalAberto = emAbertoVendas.reduce((s, v) => s + Number(v.total || 0), 0);
+    // Mesma conta do Financeiro: todas as notas abertas, pelo que ainda falta receber
+    const emAbertoVendas = (S.vendasReceber || []).filter((v) => S.empresaFilter === 'ALL' || v.empresa_id === S.empresaFilter);
+    const totalAberto = centavos(emAbertoVendas.reduce((s, v) => s + vendaRestante(v), 0));
     const totalRecebidoPags = S.pagamentos.reduce((s, p) => s + Number(p.valor || 0), 0);
     const totalVista = vendasAtivas
       .filter((v) => v.forma_pagamento !== 'A prazo')
@@ -8522,9 +8523,7 @@
   function renderWpp() {
     const vendasHoje = S.vendas.filter((v) => isToday(v.fechada_em));
     const totalHoje = vendasHoje.reduce((s, v) => s + Number(v.total || 0), 0);
-    const totalAberto = S.vendas
-      .filter((v) => v.status === 'Em aberto')
-      .reduce((s, v) => s + Number(v.total || 0), 0);
+    const totalAberto = centavos((S.vendasReceber || []).reduce((s, v) => s + vendaRestante(v), 0));
     const zerados = S.produtos.filter((p) => Number(p.estoque) === 0).length;
 
     const resumoTxt = [
