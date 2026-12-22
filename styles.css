@@ -945,6 +945,9 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
   border-radius: 18px; padding: 16px 18px; display: flex; align-items: center; justify-content: space-between;
   gap: 14px; flex-wrap: wrap; border: 1.5px solid var(--bd); background: #FAF7F6;
 }
+.rota-gatilho-info { flex: 1 1 240px; min-width: 0; }
+.rota-regra { margin-top: 8px; color: inherit; }
+.rota-pendencias { margin: 4px 0 0; padding-inline-start: 20px; }
 .rota-gatilho-banner svg {
   width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2;
   stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
@@ -970,7 +973,7 @@ h2.ctitle + .csub, .ctitle + .csub { margin-top: 2px; }
   width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
   background: var(--burg); color: #fff; font-family: var(--disp); font-weight: 700; font-size: 12px;
 }
-.parada-info { flex: 1; min-width: 0; }
+.parada-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rota-alert-dash {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 13px 16px; border-radius: 16px;
@@ -1363,9 +1366,9 @@ table { border-collapse: collapse; }
 .viagem-sep { padding-top: 10px; border-top: 1px solid var(--bd); }
 .viagem-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--bd); font-size: 14px; }
 .viagem-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.viagem-check { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; }
-.viagem-check label { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; font-weight: 600; }
-.viagem-check input[type="checkbox"] { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--g); }
+.viagem-check { display: grid; grid-template-columns: minmax(124px, 1fr) minmax(0, 1fr); gap: 8px; align-items: end; }
+.viagem-check label { font-size: 14px; font-weight: 600; }
+.viagem-check .inp { min-height: 44px; }
 .viagem-resultado { padding: 10px 14px; background: #FBF8F7; border: 1px solid var(--bd); border-radius: 12px; }
 .viagem-linha { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 14px; }
 .viagem-total { border-top: 1px solid var(--bd); margin-top: 4px; padding-top: 8px; font-size: 16px; font-weight: 700; }
