@@ -6653,6 +6653,8 @@
   }
 
   // ---------- Rotas, Paradas, Gatilho Caminhão & Aviso ----------
+  const REGRA_LIBERACAO_ROTA = 'A liberação é automática quando a carga atinge a meta de valor e o mínimo de pedidos configurados. Um limite em 0 é ignorado, mas a carga precisa ter pelo menos 1 pedido. A saída é sempre confirmada à mão.';
+
   function getRotaParadas(rota) {
     if (Array.isArray(rota?.paradas) && rota.paradas.length) {
       return rota.paradas.map((p, i) => ({
@@ -6745,6 +6747,99 @@
       'Olá {cliente}! Passando para avisar que o caminhão da CN Variedades vai passar na {rota} ({paradas}) {data}. Se precisar reforçar ou fechar pedido para ir nessa carga, me chame aqui!';
   }
 
+  function condicoesPendentesRota(m) {
+    const faltam = [];
+    if (m.faltaValor > 0) faltam.push(`Valor que falta: ${valorFinanceiro(m.faltaValor)}`);
+    if (m.faltaPedidos > 0) faltam.push(`Pedidos que faltam: ${m.faltaPedidos}`);
+    else if (!m.qtdPedidos) faltam.push('A carga ainda precisa de pelo menos 1 pedido');
+    return faltam;
+  }
+
+  function resumoCargaRota(m) {
+    return `
+      Carga acumulada: <strong>${valorFinanceiro(m.valorAcumulado)}</strong> ·
+      <strong>${m.qtdPedidos} ${m.qtdPedidos === 1 ? 'pedido' : 'pedidos'}</strong>
+      (${m.vendasCiclo.length} vendas, ${m.rascunhosCiclo.length} rascunhos, ${m.extras.length} manuais)`;
+  }
+
+  function limitesCargaRota(m) {
+    return `Meta de valor: ${m.meta > 0 ? valorFinanceiro(m.meta) : 'sem meta'} ·
+      Mínimo de pedidos: ${m.minPedidos > 0 ? m.minPedidos : '1 (regra geral)'}`;
+  }
+
+  async function atualizarRotaRevisada(rota, campos, mensagem) {
+    // Uma confirmação antiga não pode sobrescrever uma rota alterada em outro aparelho.
+    let alteracao = sb.from('rotas').update({ ...campos, atualizado_em: new Date().toISOString() }).eq('id', rota.id);
+    for (const campo of ['atualizado_em', 'status_caminhao']) {
+      alteracao = rota[campo] == null ? alteracao.is(campo, null) : alteracao.eq(campo, rota[campo]);
+    }
+    const { data, error } = await alteracao.select('id');
+    if (error) throw error;
+    closeModal();
+    toast(data?.length ? mensagem : 'A rota mudou ou ficou indisponível. Confira a tela e tente novamente.');
+    await loadAllData({ silencioso: true });
+  }
+
+  function openRotaLiberacaoModal(rota) {
+    const m = calcRotaMetrics(rota);
+    if (m.statusEfetivo !== 'acumulando') return;
+    openModal(`
+      ${cabecalhoModal('Revisar liberação antecipada', esc(rota.nome))}
+      <form id="frmLiberarRota" class="viagem-form">
+        <div class="csub">${resumoCargaRota(m)}</div>
+        <div class="csub">${limitesCargaRota(m)}</div>
+        <div class="viagem-alerta"><strong>Condições pendentes</strong>
+          <ul class="rota-pendencias">${condicoesPendentesRota(m).map((texto) => `<li>${texto}</li>`).join('')}</ul>
+        </div>
+        ${!S.mostrarValores && m.faltaValor > 0 ? '<div class="csub">Para conferir os valores, volte e toque em Mostrar valores.</div>' : ''}
+        <div class="csub">Esta confirmação libera a rota manualmente. A saída do caminhão será confirmada depois.</div>
+        <div class="fbar" style="justify-content:flex-end">
+          <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+          <button type="submit" class="btn bp">Confirmar liberação antecipada</button>
+        </div>
+      </form>`);
+    $('#frmLiberarRota [data-close-modal]')?.focus();
+    ligarFormOperacaoRota('#frmLiberarRota', async () => {
+      const atual = S.rotas.find((r) => r.id === rota.id);
+      const carga = atual && calcRotaMetrics(atual);
+      if (!carga || carga.statusEfetivo !== 'acumulando') {
+        closeModal();
+        toast('A rota mudou. Confira o status atual na tela.');
+        return;
+      }
+      if (atual.atualizado_em !== rota.atualizado_em || carga.valorAcumulado !== m.valorAcumulado ||
+          carga.vendasCiclo.length !== m.vendasCiclo.length || carga.rascunhosCiclo.length !== m.rascunhosCiclo.length ||
+          carga.extras.length !== m.extras.length) {
+        openRotaLiberacaoModal(atual);
+        toast('A carga ou a rota mudou. Confira a nova revisão.');
+        return;
+      }
+      await atualizarRotaRevisada(rota, { status_caminhao: 'liberado' }, 'Caminhão liberado para esta rota!');
+    });
+  }
+
+  function openRemoverParadaModal(rota, idx) {
+    const paradas = getRotaParadas(rota);
+    const parada = paradas[idx];
+    if (!parada) return;
+    openModal(`
+      ${cabecalhoModal('Remover parada', esc(rota.nome))}
+      <form id="frmRemoverParada" class="viagem-form">
+        <div>Remover <strong>${esc(parada.nome)}</strong> da lista de paradas?</div>
+        <div class="csub">Pedidos incluídos na carga apenas pela cidade desta parada podem deixar de contar para a meta.</div>
+        <div class="fbar" style="justify-content:flex-end">
+          <button type="button" class="btn bs" data-close-modal>Cancelar</button>
+          <button type="submit" class="btn bp">Confirmar remoção</button>
+        </div>
+      </form>`);
+    $('#frmRemoverParada [data-close-modal]')?.focus();
+    ligarFormOperacaoRota('#frmRemoverParada', async () => {
+      const restantes = paradas.filter((_, i) => i !== idx);
+      const cidades = restantes.map((p) => p.cidade || p.nome);
+      await atualizarRotaRevisada(rota, { paradas: restantes, cidades }, 'Parada removida.');
+    });
+  }
+
   function buildRotaAvisoText(rota, clienteNome = 'cliente') {
     const paradas = getRotaParadas(rota).map((p) => p.nome).join(', ') || 'sua região';
     const dataTxt = rota.data_proxima_saida ? `em ${fmtDateBr(rota.data_proxima_saida)}` : `nesta ${rota.dia_semana || 'semana'}`;
@@ -6762,7 +6857,7 @@
       <div class="chead">
         <div>
           <div class="ctitle">${isEdit ? `Configurar ${esc(rota.nome)}` : 'Nova rota de entrega'}</div>
-          <div class="csub">Defina o dia, a meta de faturamento que libera o caminhão e a data prevista</div>
+          <div class="csub">Defina os critérios da carga e a data prevista de saída</div>
         </div>
         <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
@@ -6786,16 +6881,15 @@
           </div>` : ''}
         <div class="fgrid2">
           <div class="field">
-            <label>Meta para liberar o caminhão (R$) *</label>
+            <label for="rcMeta">Meta de valor da carga (R$) *</label>
             <input class="inp" id="rcMeta" type="number" step="50" min="0" required value="${Number(rota?.meta_caminhao ?? 3000)}" />
-            <span class="csub">Quando a carga atingir esse valor, o caminhão é liberado</span>
           </div>
           <div class="field">
-            <label>Mínimo de pedidos para sair</label>
-            <input class="inp" id="rcMinPed" type="number" step="1" min="0" value="${Number(rota?.min_pedidos_caminhao ?? 3)}" />
-            <span class="csub">Use 0 para considerar apenas o valor em R$</span>
+            <label for="rcMinPed">Mínimo de pedidos na carga</label>
+            <input class="inp" id="rcMinPed" type="number" step="1" min="0" value="${isEdit ? Number(rota.min_pedidos_caminhao ?? 0) : 3}" />
           </div>
         </div>
+        <div class="csub">${REGRA_LIBERACAO_ROTA} Abaixo dos limites, a liberação manual pede uma revisão da carga.</div>
         <div class="fgrid3">
           <div class="field">
             <label>Pedido mínimo / cliente (R$)</label>
@@ -7510,10 +7604,23 @@
 
   // ---------- Viagem: ficha, despesas, resultado e manutenção do caminhão ----------
   const CHECKLIST_VIAGEM = [['pneus', 'Pneus'], ['oleo', 'Óleo'], ['agua', 'Água'], ['freios', 'Freios'], ['luzes', 'Luzes'], ['documentos', 'Documentos']];
+  const ESTADOS_CHECKLIST = { nao_conferido: 'Não conferido', em_ordem: 'Em ordem', problema: 'Problema' };
   const CATEGORIAS_DESPESA = { combustivel: 'Combustível', pedagio: 'Pedágio', diaria: 'Diária', alimentacao: 'Alimentação', outros: 'Outros' };
   const AVISO_VIAGENS_INATIVO = 'O controle de viagens ainda não foi ativado no sistema. Avise o suporte.';
   const REVISAO_PERTO_DIAS = 15;
   const REVISAO_PERTO_KM = 500;
+
+  function estadoItemChecklist(item) {
+    if (Object.hasOwn(ESTADOS_CHECKLIST, item?.estado)) return item.estado;
+    return item?.ok === true ? 'em_ordem' : 'nao_conferido';
+  }
+
+  function avisosChecklist(checklist) {
+    return ['nao_conferido', 'problema'].flatMap((estado) => {
+      const itens = CHECKLIST_VIAGEM.filter(([k]) => estadoItemChecklist(checklist?.[k]) === estado).map(([, nome]) => nome);
+      return itens.length ? [`${estado === 'problema' ? 'Com problema' : 'Não conferidos'}: ${itens.join(', ')}.`] : [];
+    });
+  }
 
   function tabelaInexistente(err) {
     return Boolean(err) && (['42P01', 'PGRST205'].includes(err.code) || /does not exist|could not find the table/i.test(err.message || ''));
@@ -7681,7 +7788,7 @@
     const despesas = v ? despesasDaViagem(v.id) : [];
     const total = despesas.reduce((s, d) => s + Number(d.valor || 0), 0);
     const consumo = v ? consumoViagem(v.km_saida, v.km_retorno, despesas) : null;
-    const pendentes = v ? CHECKLIST_VIAGEM.filter(([k]) => !v.checklist?.[k]?.ok).map(([, n]) => n) : [];
+    const avisos = v ? avisosChecklist(v.checklist) : [];
     const historico = S.viagens.filter((x) => x.rota_id === rota.id && x.status === 'encerrada')
       .sort((a, b) => String(b.encerrada_em).localeCompare(String(a.encerrada_em)));
     return `
@@ -7697,7 +7804,7 @@
         </div>
         ${v ? `
           <div class="csub">Saída: ${fmtDateBr(v.data_saida)}${v.km_saida != null ? ` · ${fmtInt(v.km_saida)} km` : ''}<br>Volta: ${fmtDateBr(v.data_retorno)}${v.km_retorno != null ? ` · ${fmtInt(v.km_retorno)} km` : ''}</div>
-          ${pendentes.length ? `<div class="viagem-alerta">Itens sem conferir: ${esc(pendentes.join(', '))}.</div>` : '<div class="csub">Checklist completo.</div>'}
+          ${avisos.length ? `<div class="viagem-alerta">${esc(avisos.join(' '))}</div>` : '<div class="csub">Todos os itens do checklist estão em ordem.</div>'}
           <div class="chead">
             <div class="ctitle">Gastos: ${fmtMoney(total)}</div>
             <button type="button" class="btn bp bsm" id="btnViagemDespesa">+ Lançar gasto</button>
@@ -7752,8 +7859,8 @@
       <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
     </div>`;
 
-  // Envia um formulário de viagem sem permitir toque duplo; erro fica na tela para tentar de novo
-  function ligarFormViagem(seletor, enviar) {
+  // Mantém uma operação por vez; em caso de erro, preserva o formulário para nova tentativa.
+  function ligarFormOperacaoRota(seletor, enviar) {
     const form = $(seletor);
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -7793,10 +7900,15 @@
           <div class="field"><label for="vfDataRetorno">Data da volta</label><input class="inp" id="vfDataRetorno" type="date" value="${esc(v?.data_retorno || '')}" /></div>
           <div class="field"><label for="vfKmRetorno">Km na volta</label><input class="inp" id="vfKmRetorno" type="number" inputmode="numeric" min="0" step="1" value="${esc(v?.km_retorno ?? '')}" /></div>`}
         </div>
-        <div class="klbl">Conferência antes de sair (marque o que está em ordem)</div>
+        <div class="klbl">Conferência antes de sair</div>
         ${CHECKLIST_VIAGEM.map(([k, nome]) => `
           <div class="viagem-check">
-            <label><input type="checkbox" id="vfOk_${k}" ${v?.checklist?.[k]?.ok ? 'checked' : ''} /> ${nome}</label>
+            <div class="field">
+              <label for="vfEstado_${k}">${nome}</label>
+              <select class="inp" id="vfEstado_${k}">
+                ${Object.entries(ESTADOS_CHECKLIST).map(([estado, rotulo]) => `<option value="${estado}" ${estadoItemChecklist(v?.checklist?.[k]) === estado ? 'selected' : ''}>${rotulo}</option>`).join('')}
+              </select>
+            </div>
             <input class="inp inp-sm" id="vfNota_${k}" maxlength="120" placeholder="Observação (opcional)" aria-label="Observação sobre ${nome}" value="${esc(v?.checklist?.[k]?.nota || '')}" />
           </div>`).join('')}
         <div class="viagem-alerta" id="vfAviso" role="alert" hidden></div>
@@ -7804,17 +7916,21 @@
       </form>`);
     let avisado = false;
     const botao = $('#frmViagemFicha [type="submit"]');
-    CHECKLIST_VIAGEM.forEach(([k]) => $(`#vfOk_${k}`).addEventListener('change', () => {
+    CHECKLIST_VIAGEM.forEach(([k]) => $(`#vfEstado_${k}`).addEventListener('change', () => {
       avisado = false;
       $('#vfAviso').hidden = true;
       botao.textContent = saida ? 'Confirmar saída' : 'Salvar ficha';
     }));
-    ligarFormViagem('#frmViagemFicha', async () => {
-      const faltam = CHECKLIST_VIAGEM.filter(([k]) => !$(`#vfOk_${k}`).checked).map(([, n]) => n);
-      // Item sem marcar só avisa: o segundo toque confirma a saída
-      if (saida && faltam.length && !avisado) {
+    ligarFormOperacaoRota('#frmViagemFicha', async () => {
+      const checklist = { ...v?.checklist };
+      for (const [k] of CHECKLIST_VIAGEM) {
+        const estado = $(`#vfEstado_${k}`).value;
+        checklist[k] = { ...checklist[k], estado, ok: estado === 'em_ordem', nota: $(`#vfNota_${k}`).value.trim() };
+      }
+      const avisos = avisosChecklist(checklist);
+      if (saida && avisos.length && !avisado) {
         avisado = true;
-        $('#vfAviso').textContent = `Atenção: sem conferir ${faltam.join(', ')}. Se quiser sair mesmo assim, toque de novo.`;
+        $('#vfAviso').textContent = avisos.join(' ');
         $('#vfAviso').hidden = false;
         botao.textContent = 'Sair mesmo assim';
         return;
@@ -7824,7 +7940,7 @@
         caminhao: $('#vfCaminhao').value.trim(),
         data_saida: $('#vfDataSaida').value || null,
         km_saida: numeroOuNulo($('#vfKmSaida').value),
-        checklist: Object.fromEntries(CHECKLIST_VIAGEM.map(([k]) => [k, { ok: $(`#vfOk_${k}`).checked, nota: $(`#vfNota_${k}`).value.trim() }])),
+        checklist,
         atualizado_em: new Date().toISOString(),
       };
       if (!saida) {
@@ -7876,7 +7992,7 @@
         <button type="submit" class="btn bp bblock">Salvar gasto</button>
       </form>`);
     $('#vdCat').addEventListener('change', (e) => { $('#vdLitrosBox').hidden = e.target.value !== 'combustivel'; });
-    ligarFormViagem('#frmViagemDespesa', async () => {
+    ligarFormOperacaoRota('#frmViagemDespesa', async () => {
       const categoria = $('#vdCat').value;
       const valor = parseValorReais($('#vdValor').value);
       const litrosTxt = categoria === 'combustivel' ? $('#vdLitros').value.trim() : '';
@@ -7934,7 +8050,7 @@
         <div class="csub">Depois de encerrar, os números e os gastos desta viagem não mudam mais.</div>
         <button type="submit" class="btn bp bblock">Encerrar viagem</button>
       </form>`);
-    ligarFormViagem('#frmViagemEncerrar', async () => {
+    ligarFormOperacaoRota('#frmViagemEncerrar', async () => {
       const dataVolta = $('#veData').value;
       const kmVolta = numeroOuNulo($('#veKm').value);
       const { error } = await sb.rpc('encerrar_viagem_cn', {
@@ -7971,7 +8087,11 @@
             <strong>${fmtMoney(d.valor)}</strong>
           </div>`).join('') || '<div class="csub">Nenhum gasto lançado.</div>'}
         <div class="klbl">Conferência na saída</div>
-        <div class="csub">${CHECKLIST_VIAGEM.map(([k, n]) => `${n}: ${r.checklist?.[k]?.ok ? 'em ordem' : '<strong>sem conferir</strong>'}${r.checklist?.[k]?.nota ? ` (${esc(r.checklist[k].nota)})` : ''}`).join('<br>')}</div>
+        <div class="csub">${CHECKLIST_VIAGEM.map(([k, nome]) => {
+          const item = r.checklist?.[k];
+          const rotulo = ESTADOS_CHECKLIST[estadoItemChecklist(item)];
+          return `${nome}: <strong>${rotulo}</strong>${item?.nota ? ` (${esc(item.nota)})` : ''}`;
+        }).join('<br>')}</div>
       </div>`);
   }
 
@@ -7996,7 +8116,7 @@
         </div>
         <button type="submit" class="btn bp bblock">Salvar manutenção</button>
       </form>`);
-    ligarFormViagem('#frmManut', async () => {
+    ligarFormOperacaoRota('#frmManut', async () => {
       const custoTxt = $('#mnCusto').value.trim();
       const custo = custoTxt ? parseValorReais(custoTxt) : 0;
       const nome = $('#mnCam').value.trim();
@@ -8086,7 +8206,7 @@
           <div class="kcard">
             <div class="klbl">Caminhões liberados</div>
             <div class="kval" style="color:${liberadas.length ? 'var(--g)' : 'var(--txt)'}">${fmtInt(liberadas.length)}</div>
-            <div class="kmeta">${liberadas.length ? 'Pronto para sair agora' : 'Aguardando atingir meta'}</div>
+            <div class="kmeta">${liberadas.length ? 'Aguardando confirmação de saída' : 'Aguardando liberação'}</div>
           </div>
           <div class="kcard">
             <div class="klbl">Em rota hoje</div>
@@ -8114,9 +8234,9 @@
             <div>
               <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
                 <span>Carga: <strong>${valorFinanceiro(m.valorAcumulado)}</strong></span>
-                <span class="csub">Meta ${valorFinanceiro(m.meta)} (${m.pct}%)</span>
+                <span class="csub">${m.meta > 0 ? `Meta ${valorFinanceiro(m.meta)} (${m.pct}%)` : 'Sem meta de valor'}</span>
               </div>
-              <div class="rota-progress ${m.statusEfetivo === 'liberado' || m.statusEfetivo === 'em_rota' ? 'pronto' : ''}"><span style="width:${m.pct}%"></span></div>
+              ${m.meta > 0 ? `<div class="rota-progress ${m.gatilhoAtingido ? 'pronto' : ''}"><span style="width:${m.pct}%"></span></div>` : ''}
             </div>
             <div class="fbar" style="justify-content:space-between;margin-top:2px">
               <span class="bdg b-n">${m.qtdPedidos} ${m.qtdPedidos === 1 ? 'pedido' : 'pedidos'}</span>
@@ -8148,27 +8268,32 @@
             </div>
           </div>
 
+          <div class="csub"><strong>Ordem da viagem</strong><br>
+            Montar a carga → Liberar → Conferir a ficha e confirmar a saída → Registrar os gastos → Encerrar a viagem.
+            O aviso aos clientes é manual e pode ser enviado antes da saída.
+          </div>
+
           <div class="rota-gatilho-banner st-${sm.statusEfetivo}">
-            <div style="flex:1;min-width:240px">
+            <div class="rota-gatilho-info">
               <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:15.5px">
                 ${ICONS.truck}
-                <span>${sm.statusEfetivo === 'liberado'
-                  ? 'Caminhão liberado! Esta rota já vale a pena sair.'
-                  : sm.statusEfetivo === 'em_rota'
-                    ? 'Caminhão em rota passando nas paradas!'
-                    : `Faltam ${valorFinanceiro(sm.faltaValor)}${sm.faltaPedidos > 0 ? ` e ${sm.faltaPedidos} pedido(s)` : ''} para liberar o caminhão`}</span>
+                <span>${sm.statusEfetivo === 'em_rota' ? 'Caminhão em rota'
+                  : sel.status_caminhao === 'liberado' ? 'Caminhão liberado manualmente'
+                  : sm.gatilhoAtingido ? 'Caminhão liberado automaticamente'
+                  : 'Aguardando as condições da carga'}</span>
               </div>
               <div class="csub" style="margin-top:4px;color:inherit;opacity:.88">
-                Carga acumulada neste ciclo: <strong>${valorFinanceiro(sm.valorAcumulado)}</strong> de <strong>${valorFinanceiro(sm.meta)}</strong> (${sm.pct}%) ·
-                ${sm.qtdPedidos} ${sm.qtdPedidos === 1 ? 'pedido' : 'pedidos'} (${sm.vendasCiclo.length} vendas, ${sm.rascunhosCiclo.length} rascunhos, ${sm.extras.length} manuais)
-                ${sm.minPedidos > 0 ? ` · Mínimo: ${sm.minPedidos} pedidos` : ''}
+                ${resumoCargaRota(sm)}<br>
+                ${limitesCargaRota(sm)}
+                ${sm.statusEfetivo === 'acumulando' ? `<br>${condicoesPendentesRota(sm).join(' · ')}` : ''}
               </div>
-              <div class="rota-progress ${sm.statusEfetivo !== 'acumulando' ? 'pronto' : ''}" style="margin-top:8px"><span style="width:${sm.pct}%"></span></div>
+              ${sm.meta > 0 ? `<div class="rota-progress ${sm.gatilhoAtingido ? 'pronto' : ''}" style="margin-top:8px"><span style="width:${sm.pct}%"></span></div>` : ''}
+              <div class="csub rota-regra">${REGRA_LIBERACAO_ROTA}</div>
             </div>
             <div class="fbar">
               <button type="button" class="btn bs bsm" id="btnRotaAddPedExtra">+ Pedido na carga</button>
-              ${sm.statusEfetivo === 'acumulando' ? '<button type="button" class="btn bp bsm" data-rota-status="liberado">Liberar caminhão agora</button>' : ''}
-              ${sm.statusEfetivo === 'liberado' ? '<button type="button" class="btn bp bsm" data-rota-status="em_rota">Confirmar saída do caminhão</button>' : ''}
+              ${sm.statusEfetivo === 'acumulando' ? '<button type="button" class="btn bp bsm" id="btnLiberarRota">Liberar caminhão agora</button>' : ''}
+              ${sm.statusEfetivo === 'liberado' ? '<button type="button" class="btn bp bsm" id="btnConfirmarSaidaRota">Confirmar saída do caminhão</button>' : ''}
               ${sm.statusEfetivo === 'em_rota' ? '<button type="button" class="btn bp bsm" id="btnEncerrarCicloRota">Encerrar viagem (novo ciclo)</button>' : ''}
             </div>
           </div>
@@ -8195,7 +8320,7 @@
                     <div class="fbar" style="gap:4px">
                       ${idx > 0 ? `<button type="button" class="btn bs bsm" data-parada-move="${idx}" data-dir="-1" title="Subir">↑</button>` : ''}
                       ${idx < sm.paradas.length - 1 ? `<button type="button" class="btn bs bsm" data-parada-move="${idx}" data-dir="1" title="Descer">↓</button>` : ''}
-                      <button type="button" class="btn bs bsm" data-parada-del="${idx}" title="Remover parada">×</button>
+                      <button type="button" class="btn bs bsm" data-parada-del="${idx}" aria-label="Remover parada ${esc(p.nome)}">Remover</button>
                     </div>
                   </div>`).join('') : '<div class="empty" style="padding:14px">Nenhuma parada adicionada ainda.</div>'}
               </div>
@@ -9825,19 +9950,13 @@
       const r = rotaSelAtual();
       if (r) openRotaAddClientesModal(r);
     });
-    document.querySelectorAll('[data-rota-status]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        const r = rotaSelAtual();
-        if (!r) return;
-        const novoSt = b.dataset.rotaStatus;
-        if (novoSt === 'em_rota') { await confirmarSaidaCaminhao(r); return; }
-        const { error } = await sb.from('rotas').update({ status_caminhao: novoSt, atualizado_em: new Date().toISOString() }).eq('id', r.id);
-        if (error) toast(`Erro: ${error.message}`);
-        else {
-          toast('Caminhão liberado para esta rota!');
-          await loadAllData({ silencioso: true });
-        }
-      });
+    $('#btnLiberarRota')?.addEventListener('click', () => {
+      const r = rotaSelAtual();
+      if (r) openRotaLiberacaoModal(r);
+    });
+    $('#btnConfirmarSaidaRota')?.addEventListener('click', async () => {
+      const r = rotaSelAtual();
+      if (r) await confirmarSaidaCaminhao(r);
     });
     $('#btnEncerrarCicloRota')?.addEventListener('click', async () => {
       const r = rotaSelAtual();
@@ -9876,18 +9995,9 @@
       });
     });
     document.querySelectorAll('[data-parada-del]').forEach((b) => {
-      b.addEventListener('click', async () => {
+      b.addEventListener('click', () => {
         const r = rotaSelAtual();
-        if (!r) return;
-        const idx = Number(b.dataset.paradaDel);
-        const paradas = getRotaParadas(r).filter((_, i) => i !== idx);
-        const cidades = paradas.map((p) => p.cidade || p.nome);
-        const { error } = await sb.from('rotas').update({ paradas, cidades, atualizado_em: new Date().toISOString() }).eq('id', r.id);
-        if (error) toast(`Erro: ${error.message}`);
-        else {
-          toast('Parada removida.');
-          await loadAllData({ silencioso: true });
-        }
+        if (r) openRemoverParadaModal(r, Number(b.dataset.paradaDel));
       });
     });
     document.querySelectorAll('[data-rm-extra-rota]').forEach((b) => {
