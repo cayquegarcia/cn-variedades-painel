@@ -1684,3 +1684,12 @@ strong, b { font-variant-numeric: tabular-nums; }
 
 /* Notinha: botão "Mandar notinha ao cliente" (área de toque grande, letra ≥ 14 px) */
 .btn-share-a5 { flex: 1 1 100%; min-height: 48px; font-size: 15px; font-weight: 700; border-radius: 12px; }
+
+/* Notas em rascunho na rota, avisos em sequência e últimos clientes da rota */
+.rasc-marca{display:flex;align-items:center;gap:8px;min-height:40px;cursor:pointer}
+.rasc-marca input{width:22px;height:22px;flex:none;accent-color:var(--g)}
+.rasc-rota{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px}
+.rasc-rota-form{display:flex;flex-direction:column;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)}
+.aviso-tipos{flex-wrap:wrap}
+.aviso-fila{display:flex;flex-direction:column;gap:12px}
+.rota-ultimos-lista{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
