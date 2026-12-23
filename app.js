@@ -3533,7 +3533,7 @@
   // Cliente sem limite (0) numa venda a prazo: oferece cadastrar o primeiro limite antes de fechar.
   // Esta pergunta nunca impede a venda: "Agora não" e qualquer falha ao gravar seguem para a venda;
   // fechar a janela (Fechar, Esc ou toque fora) volta ao carrinho como estava, sem finalizar.
-  function openPrimeiroLimiteModal(cli) {
+  function openPrimeiroLimiteModal(cli, opcoes) {
     const cliId = cli.id;
     let aberto = true; // vira false quando a janela fecha
     let gravando = false;
@@ -3595,7 +3595,7 @@
     const seguirVenda = (notaLimite = '') => {
       if (!aberto) return;
       closeModal();
-      void fecharVenda({ limiteRespondido: true, notaLimite });
+      void fecharVenda({ ...opcoes, limiteRespondido: true, notaLimite });
     };
     const lerValor = () => {
       const valor = parseValorReais(inp.value);
@@ -3668,6 +3668,104 @@
     $('#plSim').focus();
   }
 
+  // ---------- Confirmação do contato na primeira venda ----------
+  function precisaConfirmarContato(cli) {
+    // Sem a coluna no banco (migração 20 não aplicada) não pergunta nada
+    if (!cli || !('contato_confirmado_em' in cli) || cli.contato_confirmado_em) return false;
+    return !/consumidor final|cliente avulso|^balc[aã]o/i.test(String(cli.nome || '').trim());
+  }
+
+  function openConfirmarContatoModal(cli, opcoes) {
+    const rotas = (S.rotas || []).map((r) => r.nome);
+    const naRota = rotas.includes(cli.rota) ? cli.rota : '';
+    const rotaDaCidade = (cidade) => {
+      const c = foldText(cidade || '');
+      return c ? (S.rotas || []).find((r) => (r.cidades || []).some((x) => x && c.startsWith(foldText(x))))?.nome : undefined;
+    };
+    openModal(`
+      <div class="chead">
+        <div>
+          <div class="ctitle">Confirme o contato do cliente</div>
+          <div class="csub">${esc(cli.nome)} · primeira venda no painel</div>
+        </div>
+        <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
+      </div>
+      <form id="ccForm" class="card-body" novalidate>
+        <div class="field"><label for="ccWpp">WhatsApp com DDD</label>
+          <input class="inp" id="ccWpp" inputmode="tel" autocomplete="off" value="${esc(cli.whatsapp || cli.telefone || '')}" placeholder="(33) 99999-9999" /></div>
+        <div class="field"><label for="ccCidade">Cidade</label>
+          <input class="inp" id="ccCidade" autocomplete="off" value="${esc(cli.cidade || '')}" /></div>
+        <div class="field"${rotas.length ? '' : ' style="display:none"'}><label for="ccRota">Vai em rota do caminhão?</label>
+          <select class="inp" id="ccRota">
+            <option value="">Não vai em rota</option>
+            ${rotas.map((n) => `<option value="${esc(n)}"${n === naRota ? ' selected' : ''}>${esc(n)}</option>`).join('')}
+          </select>
+          <div class="csub" id="ccDica" style="margin-top:4px"></div></div>
+        <div id="ccErro" class="csub" style="color:var(--bad)" role="alert"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button type="submit" class="btn bp" id="ccOk">Confirmar e finalizar</button>
+          <button type="button" class="btn bs" id="ccDepois">Agora não</button>
+        </div>
+      </form>`);
+
+    let aberto = true;
+    let gravando = false;
+    modalCleanup = () => { aberto = false; };
+    const seguirVenda = () => {
+      if (!aberto) return;
+      closeModal();
+      void fecharVenda({ ...(opcoes?.limiteRespondido === true ? opcoes : {}), contatoRespondido: true });
+    };
+    const dica = () => {
+      const r = rotaDaCidade($('#ccCidade').value);
+      $('#ccDica').textContent = r && r !== $('#ccRota').value ? `Essa cidade tem rota: ${r}.` : '';
+    };
+    $('#ccCidade').addEventListener('input', dica);
+    $('#ccRota').addEventListener('change', dica);
+    dica();
+    $('#ccDepois').addEventListener('click', seguirVenda);
+    $('#ccForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (gravando) return;
+      let fone = onlyDigits($('#ccWpp').value);
+      if (fone.length > 11 && fone.startsWith('55')) fone = fone.slice(2);
+      if (fone.length !== 10 && fone.length !== 11) {
+        $('#ccErro').textContent = 'Digite o número com DDD. Se o cliente não tiver, toque em "Agora não".';
+        $('#ccWpp').focus();
+        return;
+      }
+      gravando = true;
+      $('#ccOk').disabled = true;
+      $('#ccDepois').disabled = true;
+      $('#ccOk').textContent = 'Gravando...';
+      let resposta;
+      try {
+        resposta = await Promise.race([
+          sb.rpc('confirmar_contato_cliente_cn', {
+            p_cliente: cli.id,
+            p_whatsapp: fone,
+            p_cidade: $('#ccCidade').value.trim(),
+            // Sem a lista de rotas carregada, não mexe na rota do cliente
+            p_rota: rotas.length ? $('#ccRota').value : null,
+          }),
+          new Promise((resolve) => setTimeout(() => resolve({ error: { message: 'tempo esgotado' } }), ESPERA_GRAVAR_LIMITE_MS)),
+        ]);
+      } catch (err) {
+        resposta = { error: err };
+      }
+      if (resposta?.error) {
+        console.error(resposta.error);
+        toast('Não deu para gravar o contato agora. A venda segue normalmente.');
+      } else {
+        const emMemoria = S.clientes.find((c) => c.id === cli.id);
+        if (emMemoria && resposta?.data) Object.assign(emMemoria, resposta.data);
+        toast('Contato confirmado.');
+        if (!aberto) render();
+      }
+      seguirVenda();
+    });
+  }
+
   // opcoes.limiteRespondido: a pergunta do primeiro limite já foi respondida nesta finalização.
   // (O botão "Finalizar" chama esta função com o evento do clique, que não tem esse campo.)
   async function fecharVenda(opcoes) {
@@ -3702,7 +3800,13 @@
     // Venda a prazo para cliente ainda sem limite: pergunta se quer cadastrar (vale para venda nova e rascunho).
     // A resposta chama fecharVenda de novo com limiteRespondido; fechar a janela deixa o carrinho como está.
     if (S.pdvForma === 'A prazo' && cli && Number(cli.limite_credito || 0) === 0 && opcoes?.limiteRespondido !== true) {
-      openPrimeiroLimiteModal(cli);
+      openPrimeiroLimiteModal(cli, opcoes);
+      return;
+    }
+    // Primeira venda de cada cliente no painel: pede para conferir WhatsApp, cidade e rota.
+    // "Agora não" segue a venda e a pergunta volta na próxima compra.
+    if (precisaConfirmarContato(cli) && opcoes?.contatoRespondido !== true) {
+      openConfirmarContatoModal(cli, opcoes);
       return;
     }
 
