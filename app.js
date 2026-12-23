@@ -2918,7 +2918,12 @@
       prazoCustom: S.pdvPrazoCustom,
       desconto: S.pdvDescPct,
       entrega: S.pdvEntrega,
+      ...(rotaIdDoRascunhoAberto() ? { rotaId: rotaIdDoRascunhoAberto() } : {}),
     };
+  }
+
+  function rotaIdDoRascunhoAberto() {
+    return S.pdvRascunho?.pedido?.rotaId || S.pdvRascunho?.rotaId || '';
   }
 
   // ---------- Pedido em andamento guardado no aparelho (não vai para o banco) ----------
@@ -2942,7 +2947,7 @@
   function conteudoPedidoLocalPdv() {
     return JSON.stringify({
       pedido: pedidoPdvAtual(),
-      rascunho: S.pdvRascunho ? { id: S.pdvRascunho.id, versao: S.pdvRascunho.versao } : null,
+      rascunho: S.pdvRascunho ? { id: S.pdvRascunho.id, versao: S.pdvRascunho.versao, rotaId: rotaIdDoRascunhoAberto() } : null,
       enviando: !!S.pdvBusy, // a venda estava sendo enviada: ao recuperar, avisa para conferir
     });
   }
@@ -3014,6 +3019,10 @@
     S.pdvSalvando = true;
     render();
     try {
+      if (atual) {
+        const { data: noBanco } = await sb.from('venda_rascunhos_cn').select('pedido').eq('id', atual.id).maybeSingle();
+        if (noBanco?.pedido?.rotaId) pedido.rotaId = noBanco.pedido.rotaId;
+      }
       const tabela = sb.from('venda_rascunhos_cn');
       const operacao = atual
         ? tabela.update({ pedido, versao: atual.versao + 1, atualizado_em: new Date().toISOString() })
@@ -3071,37 +3080,148 @@
     render({ id: 'pdvSearch', pos: 0 });
   }
 
-  async function abrirRascunhosPdv() {
+  function totalRascunho(r) {
+    return (r.pedido?.itens || []).reduce((s, it) => s + Number(it.preco || 0) * Number(it.qtd || 0), 0);
+  }
+
+  function rotaDoRascunho(r) {
+    if (r.pedido?.rotaId) return S.rotas.find((x) => x.id === r.pedido.rotaId) || null;
+    const cli = S.clientes.find((c) => c.id === r.pedido?.clienteId);
+    return (cli && S.rotas.find((x) => x.nome === cli.rota)) || null;
+  }
+
+  async function mudarRotaRascunho(r, rotaId) {
+    const { data, error } = await sb.from('venda_rascunhos_cn')
+      .update({ pedido: { ...r.pedido, rotaId } })
+      .eq('id', r.id).eq('versao', r.versao).select('*').maybeSingle();
+    if (error || !data) return false;
+    S.pdvRascunhos = S.pdvRascunhos.map((x) => (x.id === data.id ? data : x));
+    return true;
+  }
+
+  async function incluirRascunhosNaRota(rota, rascunhos, dataSaida) {
+    const incluidos = [];
+    for (const r of rascunhos) if (await mudarRotaRascunho(r, rota.id)) incluidos.push(r);
+    const avisos = [];
+    if (incluidos.length < rascunhos.length) avisos.push(`${rascunhos.length - incluidos.length} mudaram em outra tela e ficaram de fora`);
+    if (incluidos.length) {
+      const ids = [...new Set(incluidos.map((r) => r.pedido.clienteId).filter(Boolean))]
+        .filter((id) => S.clientes.find((c) => c.id === id)?.rota !== rota.nome);
+      if (ids.length) {
+        const { error } = await sb.from('clientes')
+          .update({ rota: rota.nome, rota_parada: null, atualizado_em: new Date().toISOString() }).in('id', ids);
+        if (error) avisos.push('os clientes não foram cadastrados na rota');
+      }
+    }
+    if (incluidos.length && dataSaida && dataSaida !== rota.data_proxima_saida) {
+      const { error } = await sb.from('rotas')
+        .update({ data_proxima_saida: dataSaida, atualizado_em: new Date().toISOString() }).eq('id', rota.id);
+      if (error) avisos.push('a data de saída não foi salva');
+    }
+    return { qtd: incluidos.length, avisos };
+  }
+
+  async function abrirRascunhosPdv({ rotaId = '' } = {}) {
     const usuarioId = S.session?.user?.id;
+    const tela = S.tab;
     const { data, error } = await sb.from('venda_rascunhos_cn').select('*')
       .order('atualizado_em', { ascending: false });
-    if (S.session?.user?.id !== usuarioId || S.tab !== 'pdv') return;
+    if (S.session?.user?.id !== usuarioId || S.tab !== tela) return;
     if (error) {
       toast('Não foi possível carregar os rascunhos. Tente novamente.');
       return;
     }
     S.pdvRascunhos = data || [];
     const outros = S.pdvRascunhos.filter((r) => r.id !== S.pdvRascunho?.id);
+    const podeRota = isGestao() && S.rotas.length > 0 && outros.length > 0;
+    const rotaInicial = S.rotas.find((x) => x.id === rotaId) || null;
     openModal(`
       <div class="chead">
         <div class="ctitle">Rascunhos de venda</div>
         <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
       </div>
+      ${podeRota ? `
+        <label class="rasc-marca rasc-todos"><input type="checkbox" id="rascTodos" /> Marcar todas que não estão em outra rota</label>` : ''}
       ${outros.map((r) => {
         const cliente = S.clientes.find((c) => c.id === r.pedido.clienteId);
         const nomeCli = cliente?.nome || r.pedido.clienteNomeLivre || 'Cliente não preenchido';
         const itens = r.pedido.itens.length;
-        const totRasc = (r.pedido.itens || []).reduce((s, it) => s + Number(it.preco || 0) * Number(it.qtd || 0), 0);
+        const rota = rotaDoRascunho(r);
         return `
           <div class="lrow">
-            <div>
+            ${podeRota ? `<label class="rasc-marca"><input type="checkbox" data-marca-rascunho="${esc(r.id)}" aria-label="Selecionar nota de ${esc(nomeCli)}" ${cliente ? '' : 'disabled'} /></label>` : ''}
+            <div style="flex:1;min-width:0">
               <strong>${esc(nomeCli)}</strong>
-              <div class="csub">${itens} ${itens === 1 ? 'item' : 'itens'} · ${fmtMoney(totRasc)} · ${fmtDateTimeBr(r.atualizado_em)}${r.usuario_id !== S.session?.user?.id ? ' · ' + esc(S.equipe.find((u) => u.auth_user_id === r.usuario_id)?.nome || 'Vendedor') : ''}</div>
+              <div class="csub">${itens} ${itens === 1 ? 'item' : 'itens'} · ${fmtMoney(totalRascunho(r))} · ${fmtDateTimeBr(r.atualizado_em)}${r.usuario_id !== S.session?.user?.id ? ' · ' + esc(S.equipe.find((u) => u.auth_user_id === r.usuario_id)?.nome || 'Vendedor') : ''}</div>
+              ${rota ? `<div class="rasc-rota"><span class="bdg b-b">${esc(rota.nome)}</span>${isGestao() ? `<button type="button" class="btn bs bsm" data-tirar-rota="${esc(r.id)}">Tirar da rota</button>` : ''}</div>` : ''}
             </div>
             <button type="button" class="btn btn-draft bsm" data-editar-rascunho="${esc(r.id)}">${S.pdvCart.length ? 'Guardar atual e abrir' : 'Continuar venda'}</button>
           </div>`;
       }).join('') || '<div class="empty">Nenhum outro rascunho salvo.</div>'}
+      ${podeRota ? `
+        <form id="frmRascRota" class="rasc-rota-form">
+          <div class="klbl">Incluir as notas marcadas em uma rota</div>
+          <div class="fgrid2">
+            <div class="field"><label for="rascRota">Rota *</label>
+              <select class="inp" id="rascRota" required>
+                <option value="">Escolha a rota</option>
+                ${S.rotas.map((x) => `<option value="${esc(x.id)}" ${rotaInicial?.id === x.id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}
+              </select></div>
+            <div class="field"><label for="rascData">Previsão de saída do caminhão</label>
+              <input class="inp" id="rascData" type="date" min="${addDaysIso(0)}" value="${esc(dataSaidaValida(rotaInicial))}" /></div>
+          </div>
+          <div class="csub">O cliente de cada nota marcada passa a fazer parte desta rota, para a venda continuar na carga depois de finalizada. Nota sem cliente cadastrado não pode ser marcada.</div>
+          <button type="submit" class="btn bp" id="btnRascIncluir" disabled>Marque as notas acima</button>
+        </form>` : ''}
     `);
+    const marcas = [...document.querySelectorAll('[data-marca-rascunho]')];
+    const atualizarBotao = () => {
+      const n = marcas.filter((m) => m.checked).length;
+      const btn = $('#btnRascIncluir');
+      if (!btn) return;
+      btn.disabled = !n;
+      btn.textContent = n ? `Incluir ${n} ${n === 1 ? 'nota' : 'notas'} na rota` : 'Marque as notas acima';
+    };
+    marcas.forEach((m) => m.addEventListener('change', atualizarBotao));
+    $('#rascTodos')?.addEventListener('change', (e) => {
+      // 1: "todas" nunca puxa nota que já está em outra rota
+      const destino = $('#rascRota').value;
+      marcas.forEach((m) => {
+        const atual = rotaDoRascunho(S.pdvRascunhos.find((r) => r.id === m.dataset.marcaRascunho));
+        m.checked = e.target.checked && !m.disabled && (!atual || atual.id === destino);
+      });
+      atualizarBotao();
+    });
+    $('#rascRota')?.addEventListener('change', (e) => {
+      $('#rascData').value = dataSaidaValida(S.rotas.find((x) => x.id === e.target.value));
+    });
+    $('#frmRascRota')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rota = S.rotas.find((x) => x.id === $('#rascRota').value);
+      const ids = new Set(marcas.filter((m) => m.checked).map((m) => m.dataset.marcaRascunho));
+      if (!rota || !ids.size) return;
+      const mudam = S.pdvRascunhos.filter((r) => ids.has(r.id))
+        .map((r) => S.clientes.find((c) => c.id === r.pedido.clienteId))
+        .filter((c) => c && c.rota !== rota.nome && S.rotas.some((x) => x.nome === c.rota));
+      if (mudam.length && !window.confirm(`Estes clientes saem da rota atual e passam para ${rota.nome}:\n${[...new Set(mudam.map((c) => `${c.nome} (${c.rota})`))].join('\n')}\n\nContinuar?`)) return;
+      $('#btnRascIncluir').disabled = true;
+      const { qtd, avisos } = await incluirRascunhosNaRota(rota, S.pdvRascunhos.filter((r) => ids.has(r.id)),
+        $('#rascData').value);
+      closeModal();
+      toast(`${qtd} ${qtd === 1 ? 'nota incluída' : 'notas incluídas'} na ${rota.nome}.${avisos.length ? ` Atenção: ${avisos.join('; ')}.` : ''}`);
+      await loadAllData({ silencioso: true });
+    });
+    document.querySelectorAll('[data-tirar-rota]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rascunho = S.pdvRascunhos.find((r) => r.id === btn.dataset.tirarRota);
+        if (!rascunho) return;
+        btn.disabled = true;
+        const ok = await mudarRotaRascunho(rascunho, 'nenhuma');
+        toast(ok ? 'Nota tirada da rota. O rascunho continua salvo.' : 'O rascunho mudou em outra tela. Abra a lista de novo.');
+        await abrirRascunhosPdv({ rotaId });
+        render();
+      });
+    });
     document.querySelectorAll('[data-editar-rascunho]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         if (S.pdvSalvando || S.pdvBusy) return;
@@ -6682,7 +6802,9 @@
       return false;
     });
 
-    const rascunhosCiclo = S.pdvRascunhos.filter((r) => r.pedido?.clienteId && cliIds.has(r.pedido.clienteId));
+    const rascunhosCiclo = S.pdvRascunhos.filter((r) => (r.pedido?.rotaId
+      ? r.pedido.rotaId === rota.id
+      : Boolean(r.pedido?.clienteId) && cliIds.has(r.pedido.clienteId)));
     const extras = Array.isArray(rota.pedidos_extras) ? rota.pedidos_extras : [];
 
     const totalVendas = vendasCiclo.reduce((s, v) => s + Number(v.total || 0), 0);
@@ -6828,14 +6950,37 @@
     });
   }
 
-  function buildRotaAvisoText(rota, clienteNome = 'cliente') {
-    const paradas = getRotaParadas(rota).map((p) => p.nome).join(', ') || 'sua região';
-    const dataTxt = rota.data_proxima_saida ? `em ${fmtDateBr(rota.data_proxima_saida)}` : `nesta ${rota.dia_semana || 'semana'}`;
-    return defaultMsgRota(rota)
-      .replace(/\{cliente\}/gi, clienteNome)
+  // Data de saída já passada não vale como previsão
+  function dataSaidaValida(rota) {
+    const data = String(rota?.data_proxima_saida || '').slice(0, 10);
+    return data && data >= addDaysIso(0) ? data : '';
+  }
+
+  function preencherMsgRota(modelo, rota, clienteNome, detalhe = '') {
+    const data = dataSaidaValida(rota);
+    const info = detalhe.trim().replace(/[.\s]+$/, '');
+    return modelo
+      .replace(/ ?\{cliente\}/gi, clienteNome ? ` ${clienteNome}` : '')
       .replace(/\{rota\}/gi, rota.nome || 'sua rota')
-      .replace(/\{paradas\}/gi, paradas)
-      .replace(/\{data\}/gi, dataTxt);
+      .replace(/\{paradas\}/gi, getRotaParadas(rota).map((p) => p.nome).join(', ') || 'sua região')
+      .replace(/\{data\}/gi, data ? `em ${fmtDateBr(data)}` : `nesta ${rota.dia_semana || 'semana'}`)
+      .replace(/\{detalhe\} ?/gi, info ? `${info}. ` : '');
+  }
+
+  function buildRotaAvisoText(rota, clienteNome = 'cliente') {
+    return preencherMsgRota(defaultMsgRota(rota), rota, clienteNome);
+  }
+
+  const TIPOS_AVISO = [
+    { id: 'previsao', nome: 'Previsão de saída' },
+    { id: 'saida', nome: 'Caminhão saiu', modelo: 'Olá {cliente}! O caminhão da CN Variedades já saiu para a {rota} ({paradas}). {detalhe}Qualquer coisa, me chame aqui.' },
+    { id: 'mecanico', nome: 'Problema mecânico', modelo: 'Olá {cliente}! O caminhão da CN Variedades teve um problema mecânico na {rota}. {detalhe}Vou manter você informado por aqui.' },
+    { id: 'atraso', nome: 'Atraso', modelo: 'Olá {cliente}! A entrega da {rota} vai atrasar. {detalhe}Obrigado pela compreensão.' },
+  ];
+
+  // A previsão usa a marcação antiga (só o id do cliente); os outros avisos têm marcação própria
+  function chaveAviso(clienteId, tipo) {
+    return tipo === 'previsao' ? clienteId : `${clienteId}:${tipo}`;
   }
 
   function openRotaConfigModal(rota = null) {
@@ -7134,111 +7279,204 @@
   }
 
   function openRotaAvisoModal(rota) {
-    let msgModelo = defaultMsgRota(rota);
+    const emRota = calcRotaMetrics(rota).statusEfetivo === 'em_rota';
+    let tipo = emRota ? 'saida' : 'previsao';
+    const modelos = Object.fromEntries(TIPOS_AVISO.map((t) => [t.id, t.modelo || defaultMsgRota(rota)]));
+    let detalhe = '';
+    let marcados = null; // null = todos os que ainda não receberam este aviso
+    let fila = null; // envio em sequência: { ids, i }
+
+    const rotaAtual = () => S.rotas.find((r) => r.id === rota.id) || rota;
+    const digitos = (c) => onlyDigits(c.whatsapp || c.telefone || '').replace(/^55/, '');
+    const texto = (c) => preencherMsgRota(modelos[tipo], rotaAtual(), c?.nome || '', detalhe);
+    const link = (c) => `https://wa.me/55${esc(digitos(c))}?text=${encodeURIComponent(texto(c))}`;
+
+    async function marcarAvisado(clienteId) {
+      const r = rotaAtual();
+      const novos = { ...(r.avisos_enviados || {}), [chaveAviso(clienteId, tipo)]: new Date().toISOString() };
+      r.avisos_enviados = novos;
+      const { error } = await sb.from('rotas').update({ avisos_enviados: novos, atualizado_em: new Date().toISOString() }).eq('id', r.id);
+      if (error) toast('A marcação de avisado não foi salva.');
+    }
+
+    async function copiar(valor, ok) {
+      try {
+        await navigator.clipboard.writeText(valor);
+        toast(ok);
+      } catch {
+        toast('Não foi possível copiar automaticamente.');
+      }
+    }
 
     function renderAvisoModal() {
-      const rotaAtual = S.rotas.find((r) => r.id === rota.id) || rota;
-      const m = calcRotaMetrics(rotaAtual);
+      const atual = rotaAtual();
+      const m = calcRotaMetrics(atual);
       const avisos = m.avisos;
-      const preview = msgModelo
-        .replace(/\{cliente\}/gi, m.clientes[0]?.nome || 'Maria')
-        .replace(/\{rota\}/gi, rotaAtual.nome)
-        .replace(/\{paradas\}/gi, m.paradas.map((p) => p.nome).join(', ') || 'sua região')
-        .replace(/\{data\}/gi, rotaAtual.data_proxima_saida ? `em ${fmtDateBr(rotaAtual.data_proxima_saida)}` : `nesta ${rotaAtual.dia_semana || 'semana'}`);
+      const comWpp = m.clientes.filter((c) => digitos(c).length >= 10);
+      const jaAvisado = (c) => Boolean(avisos[chaveAviso(c.id, tipo)]);
+      const selecionado = (c) => (marcados ? marcados.has(c.id) : !jaAvisado(c));
+      const selecao = comWpp.filter(selecionado);
+      const semData = tipo === 'previsao' && !dataSaidaValida(atual);
+      const daVez = fila ? m.clientes.find((c) => c.id === fila.ids[fila.i]) : null;
+      if (fila && !daVez) fila = null;
 
       openModal(`
         <div class="chead">
           <div>
-            <div class="ctitle">Avisar clientes · ${esc(rotaAtual.nome)}</div>
-            <div class="csub">${m.avisadosQtd} de ${m.clientes.length} avisados neste ciclo · ${m.clientesComWpp.length} com WhatsApp</div>
+            <div class="ctitle">Avisar clientes · ${esc(atual.nome)}</div>
+            <div class="csub">${comWpp.filter(jaAvisado).length} de ${m.clientes.length} já receberam este aviso · ${comWpp.length} com WhatsApp</div>
           </div>
           <button type="button" class="btn bs bsm" data-close-modal>Fechar</button>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <div class="field">
-            <label>Mensagem de aviso (use {cliente}, {rota}, {paradas}, {data})</label>
-            <textarea class="inp" id="rotaMsgTxt" rows="3">${esc(msgModelo)}</textarea>
+        ${daVez ? `
+          <div class="aviso-fila">
+            <div class="klbl">Cliente ${fila.i + 1} de ${fila.ids.length}</div>
+            <strong>${esc(daVez.nome)}</strong>
+            <div class="wabub">${esc(texto(daVez))}</div>
+            <a class="btn bwa bblock" id="btnFilaAbrir" href="${link(daVez)}" target="_blank" rel="noopener">Abrir o WhatsApp de ${esc(daVez.nome)}</a>
+            <div class="csub">No WhatsApp toque em enviar e volte aqui: o próximo já estará pronto.</div>
             <div class="fbar" style="justify-content:space-between">
-              <button type="button" class="btn bs bsm" id="btnSalvarMsgRota">Salvar mensagem padrão</button>
-              <div class="fbar">
-                <button type="button" class="btn bs bsm" id="btnCopiarListaWpp">Copiar contatos (Transmissão)</button>
-                <button type="button" class="btn bs bsm" id="btnCopiarMsgRota">Copiar texto</button>
-              </div>
+              <button type="button" class="btn bs bsm" id="btnFilaPular">Pular este</button>
+              <button type="button" class="btn bs bsm" id="btnFilaParar">Parar</button>
             </div>
+          </div>` : `
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="subtabs aviso-tipos" role="group" aria-label="Tipo de aviso">
+            ${TIPOS_AVISO.map((t) => `<button type="button" class="${t.id === tipo ? 'on' : ''}" data-aviso-tipo="${t.id}">${t.nome}</button>`).join('')}
           </div>
-
+          ${tipo === 'previsao' ? `
+            <div class="field"><label for="avisoData">Previsão de saída do caminhão</label>
+              <input class="inp" id="avisoData" type="date" min="${addDaysIso(0)}" value="${esc(dataSaidaValida(atual))}" />
+              <button type="button" class="btn bs bsm" id="btnSalvarDataRota">Salvar data</button>
+              ${semData ? `<div class="csub">Sem data marcada: a mensagem diz “nesta ${esc(atual.dia_semana || 'semana')}”.</div>` : ''}
+            </div>` : `
+            <div class="field"><label for="avisoDetalhe">${tipo === 'saida' ? 'Previsão de chegada (opcional)' : 'Nova previsão ou detalhe (opcional)'}</label>
+              <input class="inp" id="avisoDetalhe" maxlength="160" value="${esc(detalhe)}" placeholder="${tipo === 'saida' ? 'Ex: Chegada prevista amanhã cedo' : 'Ex: Nova previsão: quinta à tarde'}" />
+            </div>`}
+          <div class="field">
+            <label for="rotaMsgTxt">Mensagem (os campos entre chaves são preenchidos sozinhos)</label>
+            <textarea class="inp" id="rotaMsgTxt" rows="3">${esc(modelos[tipo])}</textarea>
+          </div>
           <div>
             <div class="klbl" style="margin-bottom:4px">Prévia no WhatsApp</div>
-            <div class="wabub">${esc(preview)}</div>
+            <div class="wabub" id="avisoPrevia">${esc(texto(comWpp[0] || m.clientes[0] || { nome: 'Maria' }))}</div>
+          </div>
+
+          <button type="button" class="btn bwa bblock" id="btnAvisarSelecionados" ${selecao.length ? '' : 'disabled'}>
+            Avisar ${selecao.length} ${selecao.length === 1 ? 'cliente' : 'clientes'} em sequência
+          </button>
+          <div class="fbar">
+            <button type="button" class="btn bs bsm" id="btnCopiarListaWpp">Copiar números dos marcados</button>
+            <button type="button" class="btn bs bsm" id="btnCopiarMsgRota">Copiar texto sem nome</button>
+            ${tipo === 'previsao' ? '<button type="button" class="btn bs bsm" id="btnSalvarMsgRota">Salvar mensagem padrão</button>' : ''}
           </div>
 
           <div>
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-              <div class="klbl">Clientes desta rota (${m.clientes.length})</div>
-              ${m.avisadosQtd > 0 ? '<button type="button" class="btn bs bsm" id="btnLimparAvisosRota">Zerar marcações</button>' : ''}
+            <div class="fbar" style="justify-content:space-between;margin-bottom:6px">
+              <label class="rasc-marca"><input type="checkbox" id="avisoTodos" ${comWpp.length && selecao.length === comWpp.length ? 'checked' : ''} ${comWpp.length ? '' : 'disabled'} /> Marcar todos</label>
+              ${Object.keys(avisos).length ? '<button type="button" class="btn bs bsm" id="btnLimparAvisosRota">Zerar marcações</button>' : ''}
             </div>
-            <div style="max-height:38vh;overflow-y:auto">
+            <div style="max-height:34vh;overflow-y:auto">
               ${m.clientes.length ? m.clientes.map((c) => {
-                const digits = onlyDigits(c.whatsapp || c.telefone || '').replace(/^55/, '');
-                const temWpp = digits.length >= 10;
-                const avisadoEm = avisos[c.id];
-                const textoCli = msgModelo
-                  .replace(/\{cliente\}/gi, c.nome)
-                  .replace(/\{rota\}/gi, rotaAtual.nome)
-                  .replace(/\{paradas\}/gi, m.paradas.map((p) => p.nome).join(', ') || 'sua região')
-                  .replace(/\{data\}/gi, rotaAtual.data_proxima_saida ? `em ${fmtDateBr(rotaAtual.data_proxima_saida)}` : `nesta ${rotaAtual.dia_semana || 'semana'}`);
+                const temWpp = digitos(c).length >= 10;
                 return `
                   <div class="lrow" style="padding:8px 0">
+                    <label class="rasc-marca"><input type="checkbox" data-aviso-marca="${c.id}" aria-label="Selecionar ${esc(c.nome)}" ${temWpp && selecionado(c) ? 'checked' : ''} ${temWpp ? '' : 'disabled'} /></label>
                     <div style="min-width:0;flex:1">
-                      <div style="font-weight:700">${esc(c.nome)} ${avisadoEm ? '<span class="bdg b-g">✓ Avisado</span>' : ''}</div>
+                      <div style="font-weight:700">${esc(c.nome)} ${jaAvisado(c) ? '<span class="bdg b-g">✓ Avisado</span>' : ''}</div>
                       <div class="csub">${esc(c.rota_parada || c.cidade || 'Sem parada')} · ${temWpp ? esc(c.whatsapp || c.telefone) : '<span style="color:var(--bad)">Sem WhatsApp cadastrado</span>'}</div>
                     </div>
-                    <div class="fbar">
-                      ${temWpp
-                        ? `<a class="btn ${avisadoEm ? 'bs' : 'bwa'} bsm" data-aviso-cli="${c.id}" href="https://wa.me/55${esc(digits)}?text=${encodeURIComponent(textoCli)}" target="_blank" rel="noopener">${avisadoEm ? 'Reenviar WPP' : 'Avisar no WhatsApp'}</a>`
-                        : `<button type="button" class="btn bs bsm" data-open-cli-from-rota="${c.id}">Cadastrar tel.</button>`}
-                    </div>
+                    ${temWpp
+                      ? `<a class="btn ${jaAvisado(c) ? 'bs' : 'bwa'} bsm" data-aviso-cli="${c.id}" href="${link(c)}" target="_blank" rel="noopener">${jaAvisado(c) ? 'Reenviar' : 'Avisar'}</a>`
+                      : `<button type="button" class="btn bs bsm" data-open-cli-from-rota="${c.id}">Cadastrar tel.</button>`}
                   </div>`;
               }).join('') : '<div class="empty">Inclua clientes nesta rota primeiro para poder avisá-los.</div>'}
             </div>
           </div>
-        </div>`);
+        </div>`}`);
 
-      $('#rotaMsgTxt')?.addEventListener('input', (e) => {
-        msgModelo = e.target.value;
+      const avancar = () => {
+        fila.i += 1;
+        if (fila.i >= fila.ids.length) {
+          fila = null;
+          marcados = null;
+          toast('Fim da lista de avisos.');
+        }
+        renderAvisoModal();
+        render();
+      };
+      $('#btnFilaAbrir')?.addEventListener('click', () => {
+        marcarAvisado(daVez.id);
+        setTimeout(avancar, 300);
       });
-      $('#btnSalvarMsgRota')?.addEventListener('click', async () => {
-        const { error } = await sb.from('rotas').update({ mensagem_aviso: msgModelo.trim(), atualizado_em: new Date().toISOString() }).eq('id', rotaAtual.id);
+      $('#btnFilaPular')?.addEventListener('click', avancar);
+      $('#btnFilaParar')?.addEventListener('click', () => {
+        fila = null;
+        marcados = null;
+        renderAvisoModal();
+      });
+
+      // Ao digitar, atualiza só a prévia e os links, sem redesenhar a tela
+      const atualizarTextos = () => {
+        const previa = $('#avisoPrevia');
+        if (previa) previa.textContent = texto(comWpp[0] || m.clientes[0] || { nome: 'Maria' });
+        document.querySelectorAll('[data-aviso-cli]').forEach((a) => {
+          const c = m.clientes.find((x) => x.id === a.dataset.avisoCli);
+          if (c) a.href = `https://wa.me/55${digitos(c)}?text=${encodeURIComponent(texto(c))}`;
+        });
+      };
+      $('#rotaMsgTxt')?.addEventListener('input', (e) => { modelos[tipo] = e.target.value; atualizarTextos(); });
+      $('#avisoDetalhe')?.addEventListener('input', (e) => { detalhe = e.target.value; atualizarTextos(); });
+      document.querySelectorAll('[data-aviso-tipo]').forEach((b) => b.addEventListener('click', () => {
+        tipo = b.dataset.avisoTipo;
+        detalhe = '';
+        marcados = null;
+        renderAvisoModal();
+      }));
+      $('#btnSalvarDataRota')?.addEventListener('click', async () => {
+        const data = $('#avisoData').value || null;
+        if (data && data < addDaysIso(0)) { toast('Escolha hoje ou uma data futura.'); return; }
+        const { error } = await sb.from('rotas').update({ data_proxima_saida: data, atualizado_em: new Date().toISOString() }).eq('id', atual.id);
         if (error) toast(`Erro: ${error.message}`);
         else {
-          rotaAtual.mensagem_aviso = msgModelo.trim();
-          toast('Modelo de mensagem salvo na rota!');
+          atual.data_proxima_saida = data;
+          toast('Previsão de saída salva.');
           renderAvisoModal();
+          render();
         }
       });
-      $('#btnCopiarMsgRota')?.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(preview);
-          toast('Mensagem copiada!');
-        } catch {
-          toast('Copie o texto acima manualmente.');
+      document.querySelectorAll('[data-aviso-marca]').forEach((box) => box.addEventListener('change', () => {
+        marcados = new Set([...document.querySelectorAll('[data-aviso-marca]:checked')].map((x) => x.dataset.avisoMarca));
+        renderAvisoModal();
+      }));
+      $('#avisoTodos')?.addEventListener('change', (e) => {
+        marcados = new Set(e.target.checked ? comWpp.map((c) => c.id) : []);
+        renderAvisoModal();
+      });
+      $('#btnAvisarSelecionados')?.addEventListener('click', () => {
+        if (!selecao.length) return;
+        fila = { ids: selecao.map((c) => c.id), i: 0 };
+        renderAvisoModal();
+      });
+      $('#btnSalvarMsgRota')?.addEventListener('click', async () => {
+        const { error } = await sb.from('rotas').update({ mensagem_aviso: modelos.previsao.trim(), atualizado_em: new Date().toISOString() }).eq('id', atual.id);
+        if (error) toast(`Erro: ${error.message}`);
+        else {
+          atual.mensagem_aviso = modelos.previsao.trim();
+          toast('Modelo de mensagem salvo na rota!');
         }
       });
-      $('#btnCopiarListaWpp')?.addEventListener('click', async () => {
-        const lista = m.clientesComWpp.map((c) => `${c.nome} — ${c.whatsapp || c.telefone}`).join('\n');
-        if (!lista) { toast('Nenhum cliente com WhatsApp nesta rota.'); return; }
-        try {
-          await navigator.clipboard.writeText(lista);
-          toast(`Lista com ${m.clientesComWpp.length} contatos copiada!`);
-        } catch {
-          toast('Não foi possível copiar automaticamente.');
-        }
+      $('#btnCopiarMsgRota')?.addEventListener('click', () => copiar(texto(null), 'Mensagem copiada!'));
+      $('#btnCopiarListaWpp')?.addEventListener('click', () => {
+        if (!selecao.length) { toast('Marque pelo menos um cliente com WhatsApp.'); return; }
+        copiar(selecao.map((c) => `${c.nome}: ${c.whatsapp || c.telefone}`).join('\n'), `${selecao.length} contatos copiados!`);
       });
       $('#btnLimparAvisosRota')?.addEventListener('click', async () => {
-        const { error } = await sb.from('rotas').update({ avisos_enviados: {}, atualizado_em: new Date().toISOString() }).eq('id', rotaAtual.id);
+        const { error } = await sb.from('rotas').update({ avisos_enviados: {}, atualizado_em: new Date().toISOString() }).eq('id', atual.id);
         if (!error) {
-          rotaAtual.avisos_enviados = {};
+          atual.avisos_enviados = {};
+          marcados = null;
           toast('Marcações de aviso limpas.');
           renderAvisoModal();
           render();
@@ -7246,10 +7484,7 @@
       });
       document.querySelectorAll('[data-aviso-cli]').forEach((a) => {
         a.addEventListener('click', async () => {
-          const cid = a.dataset.avisoCli;
-          const novosAvisos = { ...(rotaAtual.avisos_enviados || {}), [cid]: new Date().toISOString() };
-          rotaAtual.avisos_enviados = novosAvisos;
-          await sb.from('rotas').update({ avisos_enviados: novosAvisos, atualizado_em: new Date().toISOString() }).eq('id', rotaAtual.id);
+          await marcarAvisado(a.dataset.avisoCli);
           setTimeout(() => { renderAvisoModal(); render(); }, 150);
         });
       });
@@ -8239,6 +8474,23 @@
         () => sb.from('manutencoes_cn').update({ revisao_feita: true }).eq('id', b.dataset.manutFeita), 'Revisão marcada como feita.')));
   }
 
+  // Lembrete dos clientes que entraram por último na rota
+  function renderUltimosDaRota(clientes) {
+    if (!clientes.length) return '';
+    const quando = (c) => c.rota_incluido_em || c.criado_em || '';
+    const ultimos = [...clientes].sort((a, b) => String(quando(b)).localeCompare(String(quando(a)))).slice(0, 5);
+    return `
+      <div class="rota-ultimos">
+        <div class="klbl">Últimos clientes cadastrados nesta rota</div>
+        <div class="rota-ultimos-lista">
+          ${ultimos.map((c) => `
+            <button type="button" class="btn bs bsm" data-rota-vender-cli="${c.id}" title="Vender para ${esc(c.nome)}">
+              <strong>${esc(c.nome)}</strong>${quando(c) ? ` · ${new Date(quando(c)).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}` : ''}
+            </button>`).join('')}
+        </div>
+      </div>`;
+  }
+
   function renderRotas() {
     const metricas = S.rotas.map((r) => ({ rota: r, m: calcRotaMetrics(r) }));
     const liberadas = metricas.filter((x) => x.m.statusEfetivo === 'liberado');
@@ -8363,12 +8615,15 @@
               <div class="csub rota-regra">${REGRA_LIBERACAO_ROTA}</div>
             </div>
             <div class="fbar">
+              <button type="button" class="btn bs bsm" id="btnRotaRascunhos">+ Notas em rascunho</button>
               <button type="button" class="btn bs bsm" id="btnRotaAddPedExtra">+ Pedido na carga</button>
               ${sm.statusEfetivo === 'acumulando' ? '<button type="button" class="btn bp bsm" id="btnLiberarRota">Liberar caminhão agora</button>' : ''}
               ${sm.statusEfetivo === 'liberado' ? '<button type="button" class="btn bp bsm" id="btnConfirmarSaidaRota">Confirmar saída do caminhão</button>' : ''}
               ${sm.statusEfetivo === 'em_rota' ? '<button type="button" class="btn bp bsm" id="btnEncerrarCicloRota">Encerrar viagem (novo ciclo)</button>' : ''}
             </div>
           </div>
+
+          ${renderUltimosDaRota(sm.clientes)}
 
           ${renderViagemRota(sel)}
 
@@ -9227,7 +9482,7 @@
     // PDV bindings
     $('#btnSalvarRascunho')?.addEventListener('click', salvarRascunhoPdv);
     $('#btnSalvarRascunhoTop')?.addEventListener('click', salvarRascunhoPdv);
-    $('#btnVerRascunhos')?.addEventListener('click', abrirRascunhosPdv);
+    $('#btnVerRascunhos')?.addEventListener('click', () => abrirRascunhosPdv());
     $('#btnCancelarEdicaoRascunho')?.addEventListener('click', () => {
       resetPdvPedido();
       S.pdvClientId = '';
@@ -10101,6 +10356,10 @@
     $('#btnRotaRomaneio')?.addEventListener('click', () => {
       const r = rotaSelAtual();
       if (r) openRotaRomaneioModal(r);
+    });
+    $('#btnRotaRascunhos')?.addEventListener('click', () => {
+      const r = rotaSelAtual();
+      if (r) abrirRascunhosPdv({ rotaId: r.id });
     });
     $('#btnAvisarRotaTodos')?.addEventListener('click', () => {
       const r = rotaSelAtual();
