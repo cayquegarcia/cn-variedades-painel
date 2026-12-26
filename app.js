@@ -19,9 +19,10 @@
   const FORMAS_PAG_CN = ['A prazo', 'Cartão (Stone)', 'Dinheiro', 'Pix', 'Cheque', 'Link Cartão'];
   const FORMAS_PAG_FARIAS = ['Cartão de Crédito', 'Pix', 'Cartão de Débito', 'Dinheiro', 'Cheque', 'A prazo'];
   const PRAZOS_PADRAO = [30, 45, 60];
-  // Decisão do dono (temporária): o limite de crédito NÃO trava a venda. Para voltar a travar, troque para true
-  // aqui e também em cn_privado.trava_limite_credito_ativa() no banco. Nota vencida continua travando.
-  const TRAVAR_LIMITE_CREDITO = false;
+  // A trava do limite de crédito tem uma chave só, no banco (sql/24). O painel lê ao carregar.
+  let TRAVAR_LIMITE_CREDITO = false;
+  const PRAZO_SEM_APROVACAO = 60; // dias; acima disso, só com aprovação de gerente ou dono (igual ao banco)
+  const PRIMEIRO_LIMITE_VENDEDOR = 2000; // teto do primeiro limite dado por vendedor (igual ao banco)
   const BANCOS_CHEQUE = ['Banco do Brasil', 'Sicredi', 'Itaú', 'Sicoob', 'Bradesco', 'Caixa', 'Santander', 'Outro'];
 
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -603,6 +604,7 @@
         viagensRes,
         despViagemRes,
         manutRes,
+        travaRes,
       ] = await Promise.all([
         sb.from('empresas').select('*').eq('cliente_id', TENANT_ID).eq('ativa', true).order('criado_em'),
         sb.from('categorias').select('*').eq('cliente_id', TENANT_ID).order('ordem'),
@@ -632,6 +634,7 @@
         isGestao() ? sb.from('viagens_cn').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(300) : {},
         isGestao() ? sb.from('viagem_despesas_cn').select('*').eq('cliente_id', TENANT_ID).order('criado_em', { ascending: false }).limit(1000) : {},
         isGestao() ? sb.from('manutencoes_cn').select('*').eq('cliente_id', TENANT_ID).order('data', { ascending: false }).limit(300) : {},
+        sb.rpc('trava_limite_credito_cn'),
       ]);
 
       if (!atual()) return;
@@ -642,6 +645,7 @@
       if (!atual()) return;
       S.empresas = empRes.data || [];
       S.categorias = catRes.data || [];
+      if (!travaRes.error) TRAVAR_LIMITE_CREDITO = travaRes.data === true;
       S.produtos = prodRes.data || [];
       if (desdeClientes) {
         if (!cliRes.error) mesclarClientes(cliRes.data || []);
@@ -2817,9 +2821,10 @@
     const vencidoBlocked = aPrazo && venc.valor > 0;
     const limiteEstourado = aPrazo && Number(cli.valor_usado) + total > Number(cli.limite_credito);
     const limiteBlocked = TRAVAR_LIMITE_CREDITO && limiteEstourado; // por enquanto o limite só avisa
-    const creditBlocked = cliBloqueado || vencidoBlocked || limiteBlocked;
+    const prazoBlocked = aPrazo && getPrazoDiasAtual() > PRAZO_SEM_APROVACAO;
+    const creditBlocked = cliBloqueado || vencidoBlocked || limiteBlocked || prazoBlocked;
     return { cli, subtotal, descPct, descVal, total, maxDesc, descBlocked, precoBloqueado, creditBlocked,
-      cliBloqueado, vencidoBlocked, limiteBlocked, limiteEstourado, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
+      cliBloqueado, vencidoBlocked, limiteBlocked, limiteEstourado, prazoBlocked, venc, needsOverride: descBlocked || precoBloqueado || creditBlocked };
   }
 
   // Valor vencido real do cliente: o cadastro pode estar desatualizado (nota "Em aberto" que já venceu),
@@ -3600,6 +3605,9 @@
     const lerValor = () => {
       const valor = parseValorReais(inp.value);
       if (!Number.isFinite(valor) || valor <= 0) return { erro: 'Digite um valor em R$ maior que zero.' };
+      if (!isGestao() && valor > PRIMEIRO_LIMITE_VENDEDOR) {
+        return { erro: `Você pode cadastrar até ${fmtMoney(PRIMEIRO_LIMITE_VENDEDOR)}. Acima disso, chame o gerente.` };
+      }
       if (valor > LIMITE_CREDITO_MAXIMO) return { erro: `O máximo é ${fmtMoney(LIMITE_CREDITO_MAXIMO)}.` };
       return { valor };
     };
@@ -5406,6 +5414,7 @@
                   <ul class="guard-motivos">
                     ${t.vencidoBlocked ? `<li>${esc(textoVencido(t.venc))}</li>` : ''}
                     ${t.cliBloqueado ? '<li>Cliente bloqueado no cadastro.</li>' : ''}
+                    ${t.prazoBlocked ? `<li>Prazo de ${getPrazoDiasAtual()} dias passa de ${PRAZO_SEM_APROVACAO}.</li>` : ''}
                     ${t.limiteBlocked ? `<li>Limite de crédito estourado: disponível ${fmtMoney(Math.max(0, Number(t.cli.limite_credito) - Number(t.cli.valor_usado)))}, venda ${fmtMoney(t.total)}.</li>` : ''}
                     ${t.precoBloqueado ? '<li>Um produto ficou abaixo do preço mínimo.</li>' : ''}
                     ${t.descBlocked ? `<li>Desconto de ${t.descPct}% passa do permitido (${t.maxDesc}%).</li>` : ''}
@@ -9837,6 +9846,7 @@
     document.querySelectorAll('[data-prazo-mode]').forEach((b) => {
       b.addEventListener('click', () => {
         S.pdvPrazoMode = b.dataset.prazoMode;
+        S.pdvOverrideBy = null; // aprovação vale só para o prazo que foi visto
         render();
       });
     });
@@ -9871,7 +9881,7 @@
     bindCampoNumericoPdv(
       'pdvPrazoCustomInp',
       (txt) => txt.replace(/\D/g, ''),
-      (valor) => { S.pdvPrazoCustom = valor; },
+      (valor) => { S.pdvPrazoCustom = valor; S.pdvOverrideBy = null; },
       () => String((S.pdvPrazoCustom = normalizarPrazoCustom(S.pdvPrazoCustom))),
     );
     bindCampoNumericoPdv(

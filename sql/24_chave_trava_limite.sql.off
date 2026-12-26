@@ -1,0 +1,5 @@
+-- CHAVE da trava de limite de crédito. Só rodar por decisão do Cayque.
+-- Vale para o painel e para o pedido por WhatsApp. Para desligar, troque true por false.
+create or replace function cn_privado.trava_limite_credito_ativa()
+ returns boolean language sql stable set search_path to ''
+as $$ select true $$;
